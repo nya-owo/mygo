@@ -105,3 +105,30 @@ func wantUpdateFile(t *testing.T, dir, name, want string) {
 		t.Fatalf("%s: %q, %v; want %q", name, data, err, want)
 	}
 }
+
+// A recovery record that cannot be read does not keep the app from
+// starting: it is logged, and what the update left stays as it was.
+func TestBrokenRecoveryRecordStillStarts(t *testing.T) {
+	target, work, _ := updateSwapFixture(t)
+	oldExe := startExe
+	startExe = filepath.Join(target, "main")
+	t.Cleanup(func() { startExe = oldExe })
+	lock, err := lockUpdateTarget(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock.Close()
+	if err := os.WriteFile(filepath.Join(work, updateJournalName), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recoverAppUpdates(); err == nil {
+		t.Fatal("a broken record recovered without an error")
+	}
+	if clean := recoverUpdatesAtStart(); clean != nil {
+		t.Fatal("a failed recovery still cleans up")
+	}
+	wantUpdateFile(t, target, "main", "old executable")
+	if _, err := os.Stat(filepath.Join(work, updateJournalName)); err != nil {
+		t.Fatalf("the record went: %v", err)
+	}
+}

@@ -2,7 +2,6 @@ package mygo
 
 import (
 	"errors"
-	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -95,10 +94,6 @@ func (a *Application) Run() error {
 	if !isMainThread() {
 		return errors.New("mygo: App.Run must be called from the main goroutine")
 	}
-	cleanUpdates, err := recoverAppUpdates()
-	if err != nil {
-		return fmt.Errorf("mygo: recovering an interrupted update: %w", err)
-	}
 	a.mu.Lock()
 	if a.running {
 		a.mu.Unlock()
@@ -106,6 +101,7 @@ func (a *Application) Run() error {
 	}
 	a.running = true
 	a.mu.Unlock()
+	cleanUpdates := recoverUpdatesAtStart()
 	a.WhenReady(func() {
 		go func() {
 			if cleanUpdates != nil {
@@ -133,7 +129,7 @@ func (a *Application) Run() error {
 	quitOnSignals()
 	// Run whatever was scheduled before the event loop existed.
 	b.Signal()
-	err = b.Run()
+	err := b.Run()
 	a.finish()
 	return err
 }
@@ -683,3 +679,16 @@ func (appHandler) HotkeyPressed(id int)          { GlobalShortcut.pressed(id) }
 func (appHandler) NotificationClicked(id string) { notificationClicked(id) }
 
 func (appHandler) NetworkChanged(s platform.NetworkStatus) { Network.changed(networkStatus(s)) }
+
+// recoverUpdatesAtStart puts back what an interrupted update left half
+// done. Recovery that fails is logged and the app starts anyway: an app
+// that will not open is worse than one left as the update found it, and
+// the next start, or the next update, tries again.
+func recoverUpdatesAtStart() func() error {
+	clean, err := recoverAppUpdates()
+	if err != nil {
+		log.Printf("mygo: recovering an interrupted update: %v", err)
+		return nil
+	}
+	return clean
+}
