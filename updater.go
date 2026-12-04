@@ -249,8 +249,9 @@ func getManifest(ctx context.Context, url string) (update.Manifest, error) {
 // the bytes downloaded so far. When the update has a delta for the running
 // version, only the delta is downloaded, unless it fails to make the new
 // version: the whole update is downloaded then, and the progress starts
-// over. The running app is not affected: the new version runs after
-// App.Relaunch, or at the next launch.
+// over. On Windows and macOS the files are staged and a helper replaces
+// the app after it exits. The new version runs after App.Relaunch or
+// at the next launch.
 //
 // The app must be able to write where it is installed: a bundle in
 // /Applications of an administrator, or an app directory the user owns on
@@ -275,10 +276,7 @@ func (up *Update) Install(ctx context.Context, progress func(downloaded, total i
 // installTarget returns what an update replaces: the app bundle on macOS,
 // the directory of the executable elsewhere.
 func installTarget() (string, error) {
-	exe := startExe
-	if real, err := filepath.EvalSymlinks(exe); err == nil {
-		exe = real
-	}
+	exe := installedUpdateExecutable()
 	if runtime.GOOS == "darwin" {
 		bundle := filepath.Dir(filepath.Dir(filepath.Dir(exe)))
 		if !strings.HasSuffix(bundle, ".app") {
@@ -290,6 +288,13 @@ func installTarget() (string, error) {
 		return "", errors.New("mygo: AppImages cannot update themselves")
 	}
 	return filepath.Dir(exe), nil
+}
+
+func installedUpdateExecutable() string {
+	if real, err := filepath.EvalSymlinks(startExe); err == nil {
+		return real
+	}
+	return startExe
 }
 
 // installUpdate installs the version of m in place of target, the app of
@@ -312,7 +317,15 @@ func installUpdate(ctx context.Context, m update.Manifest, key, current, target 
 		}
 	}()
 	unpacked := filepath.Join(work, "app")
-	swap := swapFiles
+	swap := func(dir, target string) error {
+		var exe string
+		if installed := installedUpdateExecutable(); filepath.Dir(installed) == target {
+			exe = filepath.Base(installed)
+		}
+		var err error
+		staged, err = swapFiles(work, dir, target, exe)
+		return err
+	}
 	if runtime.GOOS == "darwin" {
 		swap = func(dir, target string) error {
 			err := stageBundle(work, dir, target)
@@ -478,52 +491,15 @@ func relaunchUpdated() bool {
 	return p != nil && os.WriteFile(filepath.Join(p.work, "relaunch"), nil, 0o644) == nil
 }
 
-// swapFiles replaces the entries of the app directory target with those in
-// dir. The running executable is renamed away, which Windows allows, and
-// removed at the next launch (cleanUpdateLeftovers).
-func swapFiles(dir, target string) error {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return err
-	}
-	if len(entries) == 0 {
-		return errors.New("the update is empty")
-	}
-	suffix := ".old-" + strconv.Itoa(os.Getpid())
-	var moved [][2]string // renamed away: old name, new name
-	undo := func() {
-		for i := len(moved) - 1; i >= 0; i-- {
-			_ = os.RemoveAll(moved[i][0])
-			_ = rename(moved[i][1], moved[i][0])
-		}
-	}
-	for _, e := range entries {
-		dst := filepath.Join(target, e.Name())
-		if _, err := os.Lstat(dst); err == nil {
-			aside := filepath.Join(target, "."+e.Name()+suffix)
-			if err := rename(dst, aside); err != nil {
-				undo()
-				return err
-			}
-			moved = append(moved, [2]string{dst, aside})
-		}
-		if err := rename(filepath.Join(dir, e.Name()), dst); err != nil {
-			undo()
-			return err
-		}
-	}
-	for _, m := range moved {
-		_ = os.RemoveAll(m[1])
-	}
-	return nil
-}
-
 // relaunchNow starts the app again; it runs after the quit sequence.
 func relaunchNow() {
 	if launchedByDev() {
 		os.Exit(devRelaunchCode)
 	}
 	if runtime.GOOS == "darwin" && (relaunchUpdated() || openBundle()) {
+		return
+	}
+	if relaunchAfterStagedFileUpdate() {
 		return
 	}
 	// The executable the app started from, which an update may have
@@ -558,8 +534,7 @@ func openBundle() bool {
 	return exec.Command("/usr/bin/open", args...).Run() == nil
 }
 
-// cleanUpdateLeftovers removes what an update could not remove while the
-// previous version ran (Windows keeps running executables).
+// cleanUpdateLeftovers removes backups left by the old updater.
 func cleanUpdateLeftovers() {
 	if runtime.GOOS == "darwin" || startExe == "" {
 		return

@@ -2,6 +2,8 @@ package mygo
 
 import (
 	"errors"
+	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -93,6 +95,10 @@ func (a *Application) Run() error {
 	if !isMainThread() {
 		return errors.New("mygo: App.Run must be called from the main goroutine")
 	}
+	cleanUpdates, err := recoverAppUpdates()
+	if err != nil {
+		return fmt.Errorf("mygo: recovering an interrupted update: %w", err)
+	}
 	a.mu.Lock()
 	if a.running {
 		a.mu.Unlock()
@@ -100,8 +106,16 @@ func (a *Application) Run() error {
 	}
 	a.running = true
 	a.mu.Unlock()
-	go cleanUpdateLeftovers()
-
+	a.WhenReady(func() {
+		go func() {
+			if cleanUpdates != nil {
+				if err := cleanUpdates(); err != nil {
+					log.Printf("mygo: cleaning up an update: %v", err)
+				}
+			}
+			cleanUpdateLeftovers()
+		}()
+	})
 	b := backend()
 	if err := b.Init(appHandler{}, platform.AppOptions{
 		Name:             a.Name(),
@@ -119,7 +133,7 @@ func (a *Application) Run() error {
 	quitOnSignals()
 	// Run whatever was scheduled before the event loop existed.
 	b.Signal()
-	err := b.Run()
+	err = b.Run()
 	a.finish()
 	return err
 }

@@ -64,3 +64,5 @@ func (up *Update) Install(ctx context.Context, progress func(downloaded, total i
 func relaunchNow() {}
 
 func cleanUpdateLeftovers() {}
+
+func recoverAppUpdates() (func() error, error) { return nil, nil }
