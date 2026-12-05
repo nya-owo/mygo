@@ -251,6 +251,13 @@ func (t *tray) PopUpMenu(m *platform.Menu) {
 	}
 }
 
+// Added reports whether the notification area took the icon: Shell_NotifyIcon
+// answers with an error where the process may not reach it, and mygo goes on
+// retrying without the icon ever showing.
+func (t *tray) Added() bool {
+	return t.added
+}
+
 func (t *tray) Bounds() platform.Rect {
 	r, ok := t.rect()
 	if !ok {

@@ -1362,6 +1362,11 @@ type Tray interface {
 	// report clicks themselves ignore it.
 	SetActivatable(on bool)
 	Bounds() Rect
+	// Added reports whether the system took the icon. Windows can refuse it
+	// — Shell_NotifyIcon answers with an error when the process may not
+	// reach the notification area — and an icon that was never there is no
+	// way back to a window hidden behind it.
+	Added() bool
 	Destroy()
 }
 

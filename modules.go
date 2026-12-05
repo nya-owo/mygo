@@ -873,6 +873,18 @@ func (t *Tray) PopUpMenu() {
 // Bounds returns the position of the icon on screen. macOS shows a menu bar
 // item on each display: Bounds is the one the user last clicked, so a window
 // placed against it, as a flyout, goes on the display the user clicked.
+// Added reports whether the system took the tray icon. Windows can refuse it,
+// when the process may not reach the notification area, and an app that hides
+// its window behind an icon that never showed could not be opened again.
+func (t *Tray) Added() bool {
+	return onMainValue(func() bool {
+		if t.native == nil {
+			return false
+		}
+		return t.native.Added()
+	})
+}
+
 func (t *Tray) Bounds() Rectangle {
 	return onMainValue(func() Rectangle {
 		if t.native == nil {

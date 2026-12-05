@@ -531,6 +531,12 @@ func (t *tray) PopUpMenu(m *platform.Menu) {
 	})
 }
 
+// Added reports whether the menu bar took the icon, which it always does: a
+// status item that was made is shown.
+func (t *tray) Added() bool {
+	return true
+}
+
 func (t *tray) Bounds() platform.Rect {
 	if send(t.button, "window") == 0 {
 		return platform.Rect{}

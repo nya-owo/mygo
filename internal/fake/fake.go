@@ -1370,6 +1370,8 @@ type tray struct {
 	h platform.TrayHandler
 }
 
+func (*tray) Added() bool { return true }
+
 func (t *tray) Dark() bool {
 	t.b.mu.Lock()
 	defer t.b.mu.Unlock()

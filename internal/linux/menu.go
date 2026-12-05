@@ -632,6 +632,10 @@ func (t *tray) SetMenu(m *platform.Menu) {
 }
 
 func (t *tray) PopUpMenu(*platform.Menu) {}
+// Added reports whether the panel took the icon: AppIndicator has no refusal
+// to report, and NewTray fails already where the library is missing.
+func (t *tray) Added() bool { return true }
+
 func (t *tray) Bounds() platform.Rect    { return platform.Rect{} }
 
 // SetActivatable connects or drops the indicator's activate handler, which
