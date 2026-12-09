@@ -1,8 +1,8 @@
 //go:build windows
 
 // Package d3d11 draws scenes with Direct3D 11 into a window through a DXGI
-// flip model swap chain, called through syscall like the rest of the
-// Windows backend (no cgo). Every op of a scene is an instanced quad drawn
+// swap chain, called through syscall like the rest of the Windows backend
+// (no cgo). Every op of a scene is an instanced quad drawn
 // by one shader (shader.hlsl, compiled ahead of time into shaders.go);
 // clips are scissor rectangles, with the innermost rounded clip computed
 // in the shader. The swap chain is the window's, opaque, or with
@@ -251,6 +251,11 @@ type swapChainDesc1 struct {
 	Flags                          uint32
 }
 
+const (
+	swapEffectSequential     = 1 // DXGI_SWAP_EFFECT_SEQUENTIAL (bitblt)
+	swapEffectFlipSequential = 3 // DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL
+)
+
 type texture struct {
 	tex, srv  uintptr
 	rtv       uintptr // of a texture drawn into
@@ -278,6 +283,7 @@ type Renderer struct {
 	rtv       uintptr
 	w, h      int  // the size drawn, which the swap chain shows
 	warp      bool // the device is WARP, Windows' software rasterizer
+	bitblt    bool // use an opaque swap chain with a DWM redirection surface
 
 	// composed tells that the swap chain shows on the window through
 	// DirectComposition, with its alpha, as the content of visual, the
@@ -353,11 +359,10 @@ type Renderer struct {
 
 	b gpu.Builder
 
-	// Frames draw only what changed since the last one, as the swap chain
-	// flips in sequence: DXGI then keeps what its buffers hold, and copies
-	// into the one presented what the last frame changed outside the dirty
-	// rectangle given (Present1). ctx1 is the context's
-	// ID3D11DeviceContext1, whose ClearView clears the rectangle; diff
+	// Frames draw only what changed since the last one. With flip model,
+	// DXGI fills the rest of the buffer from earlier frames (Present1).
+	// The sequential bitblt chain keeps its one back buffer. ctx1 is the
+	// context's ID3D11DeviceContext1, whose ClearView clears the rectangle; diff
 	// finds what changed, and pipelines what the ops draw with; held tells
 	// that the swap chain shows the last frame drawn. part is the part of
 	// the frame drawn, and redrew how much of it was, for FrameInfo.
@@ -392,11 +397,13 @@ func New(hwnd uintptr) (*Renderer, error) { return newRenderer(hwnd, false) }
 // (WS_EX_NOREDIRECTIONBITMAP), its system backdrop, as Mica.
 func NewComposed(hwnd uintptr) (*Renderer, error) { return newRenderer(hwnd, true) }
 
+func useBitBlt(composed bool) bool { return !composed && device.BitBltPresentation() }
+
 func newRenderer(hwnd uintptr, composed bool) (*Renderer, error) {
 	if hwnd == 0 {
 		return nil, errors.New("d3d11: no window")
 	}
-	r := &Renderer{hwnd: hwnd, composed: composed, images: map[uint64]*texture{}}
+	r := &Renderer{hwnd: hwnd, composed: composed, bitblt: useBitBlt(composed), images: map[uint64]*texture{}}
 	var err error
 	if r.device, r.ctx, r.warp, err = device.New(); err != nil {
 		return nil, err
@@ -543,14 +550,30 @@ func (r *Renderer) resize(w, h int) error {
 	return r.buffers(w, h, w+w/4+64, h+h/4+64, resizeBuffers)
 }
 
+func (r *Renderer) swapChainDesc(bw, bh, n int) swapChainDesc1 {
+	desc := swapChainDesc1{Width: uint32(bw), Height: uint32(bh), Format: formatB8G8R8A8Unorm, SampleCount: 1,
+		BufferUsage: 0x20, BufferCount: uint32(n), SwapEffect: swapEffectFlipSequential, Flags: swapChainWaitable}
+	if r.bitblt {
+		desc.BufferCount, desc.SwapEffect, desc.Flags = 1, swapEffectSequential, 0
+	}
+	if r.composed {
+		desc.AlphaMode = 1 // DXGI_ALPHA_MODE_PREMULTIPLIED
+	}
+	return desc
+}
+
 // buffers makes the swap chain n buffers of bw×bh pixels, which shows w×h
-// of them.
+// of them. The bitblt chain has one buffer of the window's size.
 func (r *Renderer) buffers(w, h, bw, bh, n int) error {
+	if r.bitblt && r.swapChain != 0 {
+		// Bitblt Present leaves the old back buffer bound. ResizeBuffers
+		// requires releasing the context's reference as well as ours.
+		call(r.ctx, ctxOMSetRenderTargets, 0, 0, 0)
+	}
 	free(&r.rtv)
 	r.held = false
+	desc := r.swapChainDesc(bw, bh, n)
 	if r.swapChain == 0 {
-		desc := swapChainDesc1{Width: uint32(bw), Height: uint32(bh), Format: formatB8G8R8A8Unorm, SampleCount: 1,
-			BufferUsage: 0x20, BufferCount: uint32(n), Scaling: 0, SwapEffect: 3 /* flip sequential */, Flags: swapChainWaitable}
 		if r.composed {
 			if err := r.composeSwapChain(desc); err != nil {
 				return err
@@ -562,14 +585,16 @@ func (r *Renderer) buffers(w, h, bw, bh, n int) error {
 			const noAltEnter = 2
 			call(r.factory, factoryMakeWindowAssoc, r.hwnd, noAltEnter)
 		}
-		call(r.swapChain, 0, uintptr(unsafe.Pointer(&iidIDXGISwapChain2)), uintptr(unsafe.Pointer(&r.swapChain2)))
+		if desc.Flags&swapChainWaitable != 0 {
+			call(r.swapChain, 0, uintptr(unsafe.Pointer(&iidIDXGISwapChain2)), uintptr(unsafe.Pointer(&r.swapChain2)))
+		}
 		if r.swapChain2 != 0 {
 			// One frame waits ahead of the screen, which the frame
 			// latency object tells room for.
 			call(r.swapChain2, scSetMaxLatency, 1)
 			r.lat.handle = call(r.swapChain2, scLatencyWaitable)
 		}
-	} else if hr := call(r.swapChain, scResizeBuffers, uintptr(n), uintptr(bw), uintptr(bh), 0, swapChainWaitable); failed(hr) {
+	} else if hr := call(r.swapChain, scResizeBuffers, uintptr(desc.BufferCount), uintptr(bw), uintptr(bh), 0, uintptr(desc.Flags)); failed(hr) {
 		return fmt.Errorf("d3d11: cannot resize the swap chain: %#x", uint32(hr))
 	}
 	if err := r.setSourceSize(w, h); err != nil {
@@ -618,9 +643,6 @@ func (r *Renderer) composeSwapChain(desc swapChainDesc1) error {
 	if failed(hr) {
 		return fmt.Errorf("d3d11: cannot create the DirectComposition device: %#x", uint32(hr))
 	}
-	// A swap chain for composition flips in sequence and stretches, the
-	// only ways it takes.
-	desc.SwapEffect, desc.AlphaMode = 3 /* flip sequential */, 1 /* premultiplied */
 	if hr := call(r.factory, factoryCreateSwapChainComp, r.device, uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&r.swapChain))); failed(hr) {
 		return fmt.Errorf("d3d11: cannot create the swap chain for composition: %#x", uint32(hr))
 	}

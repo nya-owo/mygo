@@ -7,6 +7,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/egoist/mygo/internal/gpu/d3d11/device"
 	"github.com/egoist/mygo/internal/platform"
 )
 
@@ -163,7 +164,7 @@ func (b *Backend) NewWindow(o *platform.WindowOptions, h platform.WindowHandler)
 	// keeps its bitmap: what it shows shows, and the material does not. The
 	// style is the window's for life: Windows neither adds it nor removes it
 	// later.
-	w.noRedirect = o.Vibrancy != "" && systemBackdrops() && (!w.hiddenTitleBar && !o.Surface || b.composition() != nil)
+	w.noRedirect = !w.bitBltPresentation() && o.Vibrancy != "" && systemBackdrops() && (!w.hiddenTitleBar && !o.Surface || b.composition() != nil)
 	if o.Flyout != nil {
 		// What the content leaves transparent shows what is behind.
 		w.noRedirect = b.composition() != nil
@@ -1285,6 +1286,9 @@ func (w *window) buttonsDark() bool {
 }
 
 func (w *window) SetVibrancy(material string) {
+	if w.bitBltPresentation() {
+		material = ""
+	}
 	w.vibrancy = material
 	backdrop := backdropFor(material)
 	w.extendGlass(true)
@@ -1294,6 +1298,13 @@ func (w *window) SetVibrancy(material string) {
 	}
 	w.withWebView(w.applyWebViewBackground)
 	procInvalidateRect(w.hwnd)
+}
+
+// Bitblt needs a DWM redirection bitmap, which covers the system material.
+// Windows that explicitly need transparency keep their composition path.
+func (w *window) bitBltPresentation() bool {
+	o := w.opts
+	return o.Surface && !o.Transparent && o.Flyout == nil && device.BitBltPresentation()
 }
 
 // material reports whether the window has a material DWM can draw. Before
