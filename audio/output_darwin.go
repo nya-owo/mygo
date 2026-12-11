@@ -1,6 +1,7 @@
 package audio
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -11,7 +12,9 @@ import (
 )
 
 // macOS plays through an Audio Queue on the default output, which follows
-// it when it changes.
+// it when it changes. Exclusive (output_exclusive_darwin.go), the queue
+// plays at the rate the device was set to, and the output opens again on
+// another default.
 
 type audioStreamBasicDescription struct {
 	sampleRate       float64
@@ -38,7 +41,7 @@ type audioQueueBuffer struct {
 const (
 	kAudioFormatLinearPCM   = 0x6C70636D // 'lpcm'
 	kAudioFormatFlagIsFloat = 1
-	aqFrames                = 512 // per buffer: 10.7 ms, as many as hold ahead
+	aqFrames                = 512 // per buffer at 48 kHz: 10.7 ms, as many as hold ahead
 )
 
 var (
@@ -88,16 +91,56 @@ type aqDevice struct {
 	q       uintptr
 	free    chan *audioQueueBuffer
 	buffers int
+	frames  int // a buffer's
 	queued  int // buffers enqueued before the queue started
 	started bool
+
+	rate    int    // frames a second the queue plays at
+	format  Format // what the device plays in
+	hog     *hog   // the device to itself, or nil
+	dev     uint32 // the default output it opened on
+	checked time.Time
 }
+
+var errOutputMoved = errors.New("audio: the output moved")
 
 func openDevice(ahead time.Duration) (device, int, error) {
 	if err := loadAudioToolbox(); err != nil {
 		return nil, 0, err
 	}
+	moved.Store(false)
+	dev := defaultOutput()
+	rate := sampleRate
+	var h *hog
+	var f Format
+	var shared error
+	if ex, want := wanted(); ex {
+		if h, f, shared = takeDevice(dev, want); h != nil {
+			rate = f.Rate
+		}
+	}
+	if h == nil {
+		takeKept(0) // gives back one kept
+		f = sharedFormat(dev)
+		f.Shared = shared
+	}
+	d, err := newQueue(ahead, rate)
+	if err != nil {
+		if h != nil {
+			h.giveBack()
+		}
+		return nil, 0, err
+	}
+	d.format, d.hog, d.dev, d.checked = f, h, dev, time.Now()
+	aqCurrent.Store(d)
+	return d, d.frames, nil
+}
+
+// newQueue opens an audio queue of stereo floats at rate, holding about
+// ahead.
+func newQueue(ahead time.Duration, rate int) (*aqDevice, error) {
 	desc := audioStreamBasicDescription{
-		sampleRate:       sampleRate,
+		sampleRate:       float64(rate),
 		formatID:         kAudioFormatLinearPCM,
 		formatFlags:      kAudioFormatFlagIsFloat,
 		bytesPerPacket:   channels * 4,
@@ -106,21 +149,26 @@ func openDevice(ahead time.Duration) (device, int, error) {
 		channelsPerFrame: channels,
 		bitsPerChannel:   32,
 	}
-	n := max(2, int((int64(ahead)*sampleRate/int64(time.Second)+aqFrames-1)/aqFrames))
-	d := &aqDevice{free: make(chan *audioQueueBuffer, n), buffers: n}
+	// As long a buffer at any rate as at 48 kHz.
+	per := max(aqFrames, aqFrames*rate/sampleRate)
+	n := max(2, int((int64(ahead)*int64(rate)/int64(time.Second)+int64(per)-1)/int64(per)))
+	d := &aqDevice{free: make(chan *audioQueueBuffer, n), buffers: n, frames: per, rate: rate}
 	if st := audioQueueNewOutput(&desc, aqCallback, 0, 0, 0, 0, &d.q); st != 0 {
-		return nil, 0, fmt.Errorf("audio: AudioQueueNewOutput failed (OSStatus %d)", st)
+		return nil, fmt.Errorf("audio: AudioQueueNewOutput failed (OSStatus %d)", st)
 	}
 	for range n {
 		var b *audioQueueBuffer
-		if st := audioQueueAllocateBuffer(d.q, aqFrames*channels*4, &b); st != 0 {
+		if st := audioQueueAllocateBuffer(d.q, uint32(per*channels*4), &b); st != 0 {
 			audioQueueDispose(d.q, true)
-			return nil, 0, fmt.Errorf("audio: AudioQueueAllocateBuffer failed (OSStatus %d)", st)
+			return nil, fmt.Errorf("audio: AudioQueueAllocateBuffer failed (OSStatus %d)", st)
 		}
 		d.free <- b
 	}
-	aqCurrent.Store(d)
-	return d, aqFrames, nil
+	return d, nil
+}
+
+func (d *aqDevice) outputFormat() (Format, int, int64) {
+	return d.format, d.rate, int64(d.buffers * d.frames)
 }
 
 func (d *aqDevice) write(samples []float32) error {
@@ -146,6 +194,18 @@ func (d *aqDevice) write(samples []float32) error {
 			d.started = true
 		}
 	}
+	// SetExclusive or SetRate asked for the device otherwise.
+	if moved.Load() {
+		return errOutputMoved
+	}
+	// The default output changing moves a shared queue with it, but not
+	// the device the output has to itself.
+	if d.hog != nil && time.Since(d.checked) > 500*time.Millisecond {
+		d.checked = time.Now()
+		if defaultOutput() != d.dev {
+			return errOutputMoved
+		}
+	}
 	return nil
 }
 
@@ -153,4 +213,14 @@ func (d *aqDevice) close() {
 	aqCurrent.CompareAndSwap(d, nil)
 	audioQueueStop(d.q, true)
 	audioQueueDispose(d.q, true)
+	if d.hog != nil {
+		if moved.Load() {
+			// Opening again at once, as at another rate: without a
+			// moment in which other apps take it.
+			keep(d.hog)
+		} else {
+			d.hog.giveBack()
+		}
+		d.hog = nil
+	}
 }
