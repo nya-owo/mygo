@@ -18,6 +18,11 @@ import (
 // format, nothing mixed in: a sample of 24 bits or fewer, at volume 1,
 // reaches it as decoded. What the device was set to is set back when the
 // output gives it up.
+//
+// A device in hog mode cannot be the default output: the system makes
+// another device the default as the output takes it. The output plays on
+// the device it took, not the default, and makes it the default again when
+// it gives it back.
 
 const (
 	kAudioObjectSystemObject = 1
@@ -27,11 +32,13 @@ const (
 
 	kAudioHardwarePropertyDefaultOutputDevice       = 0x644F7574 // 'dOut'
 	kAudioDevicePropertyHogMode                     = 0x6F696E6B // 'oink'
+	kAudioDevicePropertyDeviceUID                   = 0x75696420 // 'uid '
+	kAudioDevicePropertyDeviceIsAlive               = 0x6C69766E // 'livn'
 	kAudioDevicePropertyNominalSampleRate           = 0x6E737274 // 'nsrt'
 	kAudioDevicePropertyAvailableNominalSampleRates = 0x6E737223 // 'nsr#'
 	kAudioDevicePropertyStreams                     = 0x73746D23 // 'stm#'
 	kAudioStreamPropertyPhysicalFormat              = 0x70667420 // 'pft '
-	kAudioStreamPropertyAvailablePhysicalFormats    = 0x70667423 // 'pft#'
+	kAudioStreamPropertyAvailablePhysicalFormats    = 0x70667461 // 'pfta'
 
 	kAudioDevicePermissionsError = 0x21686F67 // '!hog'
 
@@ -62,6 +69,7 @@ var (
 	audioObjectGetPropertyData     func(obj uint32, addr *propAddr, qualSize uint32, qual uintptr, size *uint32, data unsafe.Pointer) int32
 	audioObjectGetPropertyDataSize func(obj uint32, addr *propAddr, qualSize uint32, qual uintptr, size *uint32) int32
 	audioObjectSetPropertyData     func(obj uint32, addr *propAddr, qualSize uint32, qual uintptr, size uint32, data unsafe.Pointer) int32
+	cfRelease                      func(cf uintptr)
 )
 
 // loadHAL loads the Core Audio HAL, which iOS has none of.
@@ -83,6 +91,12 @@ func loadHAL() error {
 			}
 			purego.RegisterLibFunc(fn, lib, name)
 		}
+		cf, err := purego.Dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
+		if err != nil {
+			halErr = err
+			return
+		}
+		purego.RegisterLibFunc(&cfRelease, cf, "CFRelease")
 	})
 	return halErr
 }
@@ -108,6 +122,7 @@ func getList[T any](obj, selector, scope uint32) []T {
 		return nil
 	}
 	l := make([]T, n)
+	size = uint32(n) * uint32(unsafe.Sizeof(zero)) // no more than l holds
 	if audioObjectGetPropertyData(obj, &addr, 0, 0, &size, unsafe.Pointer(&l[0])) != 0 {
 		return nil
 	}
@@ -128,6 +143,21 @@ func defaultOutput() uint32 {
 		return 0
 	}
 	return dev
+}
+
+// deviceUID returns dev's UID, a CFString the caller releases, or 0.
+func deviceUID(dev uint32) uintptr {
+	var uid uintptr
+	if getProp(dev, kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal, &uid) != 0 {
+		return 0
+	}
+	return uid
+}
+
+// deviceAlive reports whether dev is still there, as not unplugged.
+func deviceAlive(dev uint32) bool {
+	var alive uint32
+	return getProp(dev, kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, &alive) == 0 && alive != 0
 }
 
 // nominalRate returns the rate dev plays at, or 0.
@@ -194,6 +224,7 @@ type hog struct {
 	stream uint32
 	format audioStreamBasicDescription // its stream's physical format before
 	reset  bool                        // whether format is to be set back
+	away   uint32                      // the default the system moved to as it was taken, or 0
 }
 
 var (
@@ -231,6 +262,16 @@ func keep(h *hog) {
 			h.giveBack()
 		}
 	})
+}
+
+// keptDevice returns the device kept, or 0.
+func keptDevice() uint32 {
+	keptMu.Lock()
+	defer keptMu.Unlock()
+	if kept == nil {
+		return 0
+	}
+	return kept.dev
 }
 
 // takeKept returns the device kept, if it is dev, giving it back
@@ -299,6 +340,8 @@ func takeDevice(dev uint32, rate int) (*hog, Format, error) {
 			}
 		}
 		h = &hog{dev: dev, stream: outputStream(dev)}
+		// As it was before the rate changes it too.
+		h.format, _ = physicalFormat(h.stream)
 	}
 	f, err := h.play(rate)
 	if err != nil {
@@ -373,13 +416,7 @@ func (h *hog) deepest(rate int) audioStreamBasicDescription {
 	if best.bitsPerChannel == cur.bitsPerChannel && best.formatFlags == cur.formatFlags {
 		return cur
 	}
-	if !h.reset {
-		h.format, h.reset = cur, true
-		if h.rate > 0 {
-			// As it was before the rate changed too.
-			h.format.sampleRate = h.rate
-		}
-	}
+	h.reset = h.format.bitsPerChannel > 0
 	if setProp(h.stream, kAudioStreamPropertyPhysicalFormat, kAudioObjectPropertyScopeGlobal, &best) != 0 {
 		return cur
 	}
@@ -407,5 +444,21 @@ func (h *hog) giveBack() {
 	if getProp(h.dev, kAudioDevicePropertyHogMode, kAudioObjectPropertyScopeGlobal, &owner) == 0 && owner == pid {
 		// Setting it gives it up where the process has it.
 		setProp(h.dev, kAudioDevicePropertyHogMode, kAudioObjectPropertyScopeGlobal, &owner)
+	}
+	// It was the default when taken, and the system moved the default
+	// off it: back to it, once it can be the default again, unless the
+	// default was changed since. Given up before the output saw where the
+	// default went, it went where it is.
+	if h.away == 0 {
+		h.away = defaultOutput()
+	}
+	if h.away != h.dev && defaultOutput() == h.away && deviceAlive(h.dev) {
+		dev := h.dev
+		for deadline := time.Now().Add(500 * time.Millisecond); ; time.Sleep(10 * time.Millisecond) {
+			if setProp(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, &dev) == 0 && defaultOutput() == h.dev ||
+				time.Now().After(deadline) {
+				break
+			}
+		}
 	}
 }

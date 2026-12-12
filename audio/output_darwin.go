@@ -13,8 +13,8 @@ import (
 
 // macOS plays through an Audio Queue on the default output, which follows
 // it when it changes. Exclusive (output_exclusive_darwin.go), the queue
-// plays at the rate the device was set to, and the output opens again on
-// another default.
+// plays on the device the output has to itself, at the rate it was set to,
+// and the output opens again when the device goes.
 
 type audioStreamBasicDescription struct {
 	sampleRate       float64
@@ -39,9 +39,10 @@ type audioQueueBuffer struct {
 }
 
 const (
-	kAudioFormatLinearPCM   = 0x6C70636D // 'lpcm'
-	kAudioFormatFlagIsFloat = 1
-	aqFrames                = 512 // per buffer at 48 kHz: 10.7 ms, as many as hold ahead
+	kAudioFormatLinearPCM             = 0x6C70636D // 'lpcm'
+	kAudioFormatFlagIsFloat           = 1
+	kAudioQueueProperty_CurrentDevice = 0x61716364 // 'aqcd'
+	aqFrames                          = 512        // per buffer at 48 kHz: 10.7 ms, as many as hold ahead
 )
 
 var (
@@ -54,6 +55,7 @@ var (
 	audioQueueStart          func(q uintptr, at uintptr) int32
 	audioQueueStop           func(q uintptr, immediate bool) int32
 	audioQueueDispose        func(q uintptr, immediate bool) int32
+	audioQueueSetProperty    func(q uintptr, id uint32, data unsafe.Pointer, size uint32) int32
 
 	// aqCallback is created once; queues route buffers back to the device
 	// open, through aqCurrent.
@@ -74,6 +76,7 @@ func loadAudioToolbox() error {
 		purego.RegisterLibFunc(&audioQueueStart, lib, "AudioQueueStart")
 		purego.RegisterLibFunc(&audioQueueStop, lib, "AudioQueueStop")
 		purego.RegisterLibFunc(&audioQueueDispose, lib, "AudioQueueDispose")
+		purego.RegisterLibFunc(&audioQueueSetProperty, lib, "AudioQueueSetProperty")
 		// The queue's own thread calls it when it is done with a buffer.
 		aqCallback = purego.NewCallback(func(user, q uintptr, b *audioQueueBuffer) {
 			if d := aqCurrent.Load(); d != nil && d.q == q {
@@ -98,11 +101,17 @@ type aqDevice struct {
 	rate    int    // frames a second the queue plays at
 	format  Format // what the device plays in
 	hog     *hog   // the device to itself, or nil
-	dev     uint32 // the default output it opened on
+	dev     uint32 // the device it opened on
 	checked time.Time
 }
 
 var errOutputMoved = errors.New("audio: the output moved")
+
+// hogFault is why a queue on a device the output had to itself failed:
+// the output plays shared until exclusive is asked for again, not to take
+// the device and fail on it over and over. The output's goroutine alone
+// uses it.
+var hogFault error
 
 func openDevice(ahead time.Duration) (device, int, error) {
 	if err := loadAudioToolbox(); err != nil {
@@ -114,18 +123,38 @@ func openDevice(ahead time.Duration) (device, int, error) {
 	var h *hog
 	var f Format
 	var shared error
-	if ex, want := wanted(); ex {
+	ex, want := wanted()
+	if !ex {
+		hogFault = nil
+	}
+	if ex && hogFault != nil {
+		shared = hogFault
+	} else if ex {
+		// A device kept, as between tracks at two rates, is no longer the
+		// default: no device the process has to itself is.
+		if k := keptDevice(); k != 0 {
+			dev = k
+		}
 		if h, f, shared = takeDevice(dev, want); h != nil {
 			rate = f.Rate
 		}
 	}
 	if h == nil {
 		takeKept(0) // gives back one kept
+		dev = defaultOutput()
 		f = sharedFormat(dev)
 		f.Shared = shared
 	}
 	d, err := newQueue(ahead, rate)
+	if err == nil && h != nil {
+		// Not the default's: it moved to another device as this one was
+		// taken.
+		err = d.playOn(h.dev)
+	}
 	if err != nil {
+		if d != nil {
+			audioQueueDispose(d.q, true)
+		}
 		if h != nil {
 			h.giveBack()
 		}
@@ -167,6 +196,19 @@ func newQueue(ahead time.Duration, rate int) (*aqDevice, error) {
 	return d, nil
 }
 
+// playOn has the queue play on dev, not the default output.
+func (d *aqDevice) playOn(dev uint32) error {
+	uid := deviceUID(dev)
+	if uid == 0 {
+		return fmt.Errorf("audio: the output device has no UID")
+	}
+	defer cfRelease(uid)
+	if st := audioQueueSetProperty(d.q, kAudioQueueProperty_CurrentDevice, unsafe.Pointer(&uid), uint32(unsafe.Sizeof(uid))); st != 0 {
+		return fmt.Errorf("audio: setting the audio queue's device failed (OSStatus %d)", st)
+	}
+	return nil
+}
+
 func (d *aqDevice) outputFormat() (Format, int, int64) {
 	return d.format, d.rate, int64(d.buffers * d.frames)
 }
@@ -177,19 +219,19 @@ func (d *aqDevice) write(samples []float32) error {
 	case b = <-d.free:
 	case <-time.After(time.Second):
 		// The queue stopped taking buffers, as when its device went.
-		return fmt.Errorf("audio: the audio queue stopped")
+		return d.fail(fmt.Errorf("audio: the audio queue stopped"))
 	}
 	copy(unsafe.Slice((*float32)(b.audioData), len(samples)), samples)
 	b.audioDataByteSize = uint32(len(samples) * 4)
 	if st := audioQueueEnqueueBuffer(d.q, b, 0, 0); st != 0 {
-		return fmt.Errorf("audio: AudioQueueEnqueueBuffer failed (OSStatus %d)", st)
+		return d.fail(fmt.Errorf("audio: AudioQueueEnqueueBuffer failed (OSStatus %d)", st))
 	}
 	if !d.started {
 		// Start once every buffer holds something, not to begin with an
 		// underrun.
 		if d.queued++; d.queued == d.buffers {
 			if st := audioQueueStart(d.q, 0); st != 0 {
-				return fmt.Errorf("audio: AudioQueueStart failed (OSStatus %d)", st)
+				return d.fail(fmt.Errorf("audio: AudioQueueStart failed (OSStatus %d)", st))
 			}
 			d.started = true
 		}
@@ -198,15 +240,32 @@ func (d *aqDevice) write(samples []float32) error {
 	if moved.Load() {
 		return errOutputMoved
 	}
-	// The default output changing moves a shared queue with it, but not
-	// the device the output has to itself.
+	// The default output changing moves a shared queue with it. The device
+	// the output has to itself is never the default: it plays on until
+	// it goes, as unplugged.
 	if d.hog != nil && time.Since(d.checked) > 500*time.Millisecond {
 		d.checked = time.Now()
-		if defaultOutput() != d.dev {
+		if !deviceAlive(d.dev) {
 			return errOutputMoved
+		}
+		if d.hog.away == 0 {
+			// Where the system moved the default, to move it back from
+			// there when the output gives the device up.
+			if def := defaultOutput(); def != d.dev {
+				d.hog.away = def
+			}
 		}
 	}
 	return nil
+}
+
+// fail returns err, which closes d, keeping it as hogFault where d had its
+// device to itself and the device is still there.
+func (d *aqDevice) fail(err error) error {
+	if d.hog != nil && deviceAlive(d.dev) {
+		hogFault = err
+	}
+	return err
 }
 
 func (d *aqDevice) close() {
