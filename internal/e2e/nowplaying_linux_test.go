@@ -27,8 +27,9 @@ func TestNowPlayingMPRIS(t *testing.T) {
 		return strings.TrimSpace(string(out)), err
 	}
 	var (
-		mu   sync.Mutex
-		cmds []string
+		mu       sync.Mutex
+		cmds     []string
+		selected []string
 	)
 	off := mygo.NowPlaying.OnCommand(func(cmd mygo.MediaCommand, pos time.Duration) {
 		mu.Lock()
@@ -39,9 +40,28 @@ func TestNowPlayingMPRIS(t *testing.T) {
 		}
 	})
 	defer off()
+	offTrack := mygo.NowPlaying.OnTrackSelected(func(id string) {
+		mu.Lock()
+		selected = append(selected, "track "+id)
+		mu.Unlock()
+	})
+	defer offTrack()
+	offPlaylist := mygo.NowPlaying.OnPlaylistActivated(func(id string) {
+		mu.Lock()
+		selected = append(selected, "playlist "+id)
+		mu.Unlock()
+	})
+	defer offPlaylist()
 	mygo.NowPlaying.Set(mygo.NowPlayingInfo{
 		Title: "Spring", Artist: "Vivaldi", Album: "The Four Seasons", Artwork: []byte("\x89PNG\r\n\x1a\n"),
-		Duration: 3 * time.Minute, Position: 10 * time.Second, State: mygo.PlaybackPaused,
+		Lyrics: "First line\nSecond line", TrackID: "/org/mygo/track/1",
+		Tracks: []mygo.NowPlayingTrack{
+			{ID: "/org/mygo/track/1", Title: "Spring", Artist: "Vivaldi", Album: "The Four Seasons", Duration: 3 * time.Minute},
+			{ID: "/org/mygo/track/2", Title: "Summer", Artist: "Vivaldi", Album: "The Four Seasons", Duration: 4 * time.Minute},
+		},
+		Playlists:        []mygo.NowPlayingPlaylist{{ID: "/org/mygo/playlist/1", Name: "Concertos", Icon: "https://example.com/cover.png"}},
+		ActivePlaylistID: "/org/mygo/playlist/1",
+		Duration:         3 * time.Minute, Position: 10 * time.Second, State: mygo.PlaybackPaused,
 		Commands: mygo.MediaPlay | mygo.MediaPause | mygo.MediaNext | mygo.MediaSeek,
 	})
 	defer mygo.NowPlaying.Clear()
@@ -78,6 +98,27 @@ func TestNowPlayingMPRIS(t *testing.T) {
 			t.Errorf("Metadata %s lacks %s", meta, want)
 		}
 	}
+	if !strings.Contains(meta, "'xesam:asText': <'First line\\nSecond line'>") {
+		t.Errorf("Metadata %s lacks lyrics", meta)
+	}
+	if got := player("org.freedesktop.DBus.Properties.Get", "org.mpris.MediaPlayer2", "HasTrackList"); !strings.Contains(got, "true") {
+		t.Errorf("HasTrackList = %s", got)
+	}
+	if got := player("org.freedesktop.DBus.Properties.Get", "org.mpris.MediaPlayer2.TrackList", "Tracks"); !strings.Contains(got, "/org/mygo/track/1") || !strings.Contains(got, "/org/mygo/track/2") {
+		t.Errorf("Tracks = %s", got)
+	}
+	trackMetadata := player("org.mpris.MediaPlayer2.TrackList.GetTracksMetadata", "['/org/mygo/track/1']")
+	if !strings.Contains(trackMetadata, "'xesam:asText': <'First line\\nSecond line'>") {
+		t.Errorf("track metadata = %s", trackMetadata)
+	}
+	playlists := player("org.mpris.MediaPlayer2.Playlists.GetPlaylists", "0", "10", "User", "false")
+	if !strings.Contains(playlists, "/org/mygo/playlist/1") || !strings.Contains(playlists, "Concertos") {
+		t.Errorf("Playlists = %s", playlists)
+	}
+	activePlaylist := player("org.freedesktop.DBus.Properties.Get", "org.mpris.MediaPlayer2.Playlists", "ActivePlaylist")
+	if !strings.Contains(activePlaylist, "/org/mygo/playlist/1") {
+		t.Errorf("ActivePlaylist = %s", activePlaylist)
+	}
 	for prop, want := range map[string]string{"CanPlay": "true", "CanPause": "true", "CanGoNext": "true", "CanGoPrevious": "false", "CanSeek": "true"} {
 		if got := get(prop); got != "(<"+want+">,)" {
 			t.Errorf("%s = %s, want %s", prop, got, want)
@@ -91,6 +132,8 @@ func TestNowPlayingMPRIS(t *testing.T) {
 	track := meta[strings.Index(meta, "/org/mygo/track/"):]
 	track = track[:strings.IndexByte(track, '\'')]
 	player("org.mpris.MediaPlayer2.Player.SetPosition", track, "60000000")
+	player("org.mpris.MediaPlayer2.TrackList.GoTo", "/org/mygo/track/2")
+	player("org.mpris.MediaPlayer2.Playlists.ActivatePlaylist", "/org/mygo/playlist/1")
 	want := []string{
 		fmt.Sprint(mygo.MediaPlay, " 10s"), // where it was paused
 		fmt.Sprint(mygo.MediaSeek, " 15s"),
@@ -106,6 +149,17 @@ func TestNowPlayingMPRIS(t *testing.T) {
 	mu.Unlock()
 	if got != strings.Join(want, ", ") {
 		t.Errorf("commands = %s, want %s", got, strings.Join(want, ", "))
+	}
+	eventually(t, "the selected track and playlist", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(selected) == 2
+	})
+	mu.Lock()
+	got = strings.Join(selected, ", ")
+	mu.Unlock()
+	if got != "track /org/mygo/track/2, playlist /org/mygo/playlist/1" {
+		t.Errorf("selections = %s", got)
 	}
 
 	mygo.NowPlaying.Clear()

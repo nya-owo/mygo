@@ -175,6 +175,11 @@ type AppHandler interface {
 	// MediaCommand reports a media key or a remote command for what
 	// NowPlaying shows; position is where MediaSeek asks to go.
 	MediaCommand(cmd MediaCommand, position time.Duration)
+	// NowPlayingTrackSelected reports a track selected from the MPRIS
+	// TrackList interface.
+	NowPlayingTrackSelected(id string)
+	// NowPlayingPlaylistActivated reports a playlist activated through MPRIS.
+	NowPlayingPlaylistActivated(id string)
 }
 
 // AppController exposes application level native features.
@@ -1024,6 +1029,11 @@ const (
 type NowPlayingInfo struct {
 	Title, Artist, Album string
 	Artwork              []byte // PNG or JPEG, or nil
+	Lyrics               string
+	TrackID              string
+	Tracks               []NowPlayingTrack
+	Playlists            []NowPlayingPlaylist
+	ActivePlaylistID     string
 	Duration             time.Duration
 	// Position is where playback was when the core set the info; the
 	// system advances it at Rate while State is "playing".
@@ -1031,6 +1041,19 @@ type NowPlayingInfo struct {
 	Rate     float64 // the speed while playing, 1 by default
 	State    string  // "playing", "paused" or "stopped"
 	Commands MediaCommand
+}
+
+// NowPlayingTrack is a track in the short MPRIS TrackList context.
+type NowPlayingTrack struct {
+	ID                   string
+	Title, Artist, Album string
+	Duration             time.Duration
+}
+
+// NowPlayingPlaylist is a playlist exposed through the MPRIS Playlists
+// interface.
+type NowPlayingPlaylist struct {
+	ID, Name, Icon string
 }
 
 // NowPlaying shows what the app plays where the system shows media, and

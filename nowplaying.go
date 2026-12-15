@@ -18,7 +18,9 @@ type NowPlayingModule struct {
 	showing bool
 	player  MediaPlayer // the player Control drives, or nil
 
-	onCommand listeners[func(MediaCommand, time.Duration)]
+	onCommand  listeners[func(MediaCommand, time.Duration)]
+	onTrack    listeners[func(string)]
+	onPlaylist listeners[func(string)]
 }
 
 // NowPlaying shows what the app plays where the system shows media: Now
@@ -74,6 +76,16 @@ type NowPlayingInfo struct {
 	Title, Artist, Album string
 	// Artwork is the image of the album or the episode, PNG or JPEG.
 	Artwork []byte
+	// Lyrics is the current track's plain text lyrics, for metadata clients.
+	Lyrics string
+	// TrackID is the current track's ID in Tracks, or empty when the caller
+	// does not provide a track list.
+	TrackID string
+	Tracks  []NowPlayingTrack
+	// Playlists are playlists the app can activate through the system's
+	// media controls. ActivePlaylistID is empty when none is active.
+	Playlists        []NowPlayingPlaylist
+	ActivePlaylistID string
 	// Duration is how long the track is; 0 is unknown, as for a live
 	// stream, which shows no progress.
 	Duration time.Duration
@@ -88,6 +100,14 @@ type NowPlayingInfo struct {
 	// MediaPlay|MediaPause|MediaNext; 0 is MediaPlay|MediaPause|MediaStop.
 	Commands MediaCommand
 }
+
+// NowPlayingTrack is a track in the short context list of what is playing.
+// ID is a D-Bus object path, unique within the player.
+type NowPlayingTrack = platform.NowPlayingTrack
+
+// NowPlayingPlaylist is a playlist the system's media controls can list
+// and activate. ID is a D-Bus object path, unique within the player.
+type NowPlayingPlaylist = platform.NowPlayingPlaylist
 
 // MediaPlayer is a player NowPlaying.Control drives, as an *audio.Player.
 type MediaPlayer interface {
@@ -104,7 +124,7 @@ type MediaPlayer interface {
 // It may be called before App.Run, and the system shows it once the app
 // is ready.
 func (n *NowPlayingModule) Set(info NowPlayingInfo) {
-	info.Artwork = slices.Clone(info.Artwork)
+	info = cloneNowPlayingInfo(info)
 	n.mu.Lock()
 	n.info, n.at, n.showing = info, time.Now(), true
 	n.syncLocked()
@@ -117,6 +137,48 @@ func (n *NowPlayingModule) Set(info NowPlayingInfo) {
 func (n *NowPlayingModule) SetPlayback(state PlaybackState, position time.Duration) {
 	n.mu.Lock()
 	n.info.State, n.info.Position, n.at = state, position, time.Now()
+	showing := n.showing
+	n.mu.Unlock()
+	if showing {
+		n.apply()
+	}
+}
+
+// SetQueue updates the current track's short queue context and plain text
+// lyrics without replacing its artwork or the current playback position.
+func (n *NowPlayingModule) SetQueue(tracks []NowPlayingTrack, currentTrackID, lyrics string) {
+	tracks = slices.Clone(tracks)
+	n.mu.Lock()
+	if slices.Equal(n.info.Tracks, tracks) && n.info.TrackID == currentTrackID && n.info.Lyrics == lyrics {
+		n.mu.Unlock()
+		return
+	}
+	n.info.Tracks, n.info.TrackID, n.info.Lyrics = tracks, currentTrackID, lyrics
+	showing := n.showing
+	n.mu.Unlock()
+	if showing {
+		n.apply()
+	}
+}
+
+// Playlists returns a copy of the playlists and active playlist the app
+// supplies to MPRIS.
+func (n *NowPlayingModule) Playlists() ([]NowPlayingPlaylist, string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return slices.Clone(n.info.Playlists), n.info.ActivePlaylistID
+}
+
+// SetPlaylists updates the playlists available through MPRIS while keeping
+// the current track and playback state.
+func (n *NowPlayingModule) SetPlaylists(playlists []NowPlayingPlaylist, activePlaylistID string) {
+	playlists = slices.Clone(playlists)
+	n.mu.Lock()
+	if slices.Equal(n.info.Playlists, playlists) && n.info.ActivePlaylistID == activePlaylistID {
+		n.mu.Unlock()
+		return
+	}
+	n.info.Playlists, n.info.ActivePlaylistID = playlists, activePlaylistID
 	showing := n.showing
 	n.mu.Unlock()
 	if showing {
@@ -142,9 +204,16 @@ func (n *NowPlayingModule) Info() (NowPlayingInfo, bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	info := n.info
-	info.Artwork = slices.Clone(info.Artwork)
+	info = cloneNowPlayingInfo(info)
 	info.Position = n.positionLocked()
 	return info, n.showing
+}
+
+func cloneNowPlayingInfo(info NowPlayingInfo) NowPlayingInfo {
+	info.Artwork = slices.Clone(info.Artwork)
+	info.Tracks = slices.Clone(info.Tracks)
+	info.Playlists = slices.Clone(info.Playlists)
+	return info
 }
 
 // OnCommand is called on the main thread with each command of the media
@@ -156,6 +225,44 @@ func (n *NowPlayingModule) Info() (NowPlayingInfo, bool) {
 // another track).
 func (n *NowPlayingModule) OnCommand(fn func(cmd MediaCommand, position time.Duration)) (off func()) {
 	return n.onCommand.add(fn, false)
+}
+
+// OnTrackSelected hears that the listener chose a track from the MPRIS
+// TrackList. It runs on the app's main thread.
+func (n *NowPlayingModule) OnTrackSelected(fn func(trackID string)) (off func()) {
+	return n.onTrack.add(fn, false)
+}
+
+// OnPlaylistActivated hears that the listener activated a playlist through
+// MPRIS. It runs on the app's main thread.
+func (n *NowPlayingModule) OnPlaylistActivated(fn func(playlistID string)) (off func()) {
+	return n.onPlaylist.add(fn, false)
+}
+
+func (n *NowPlayingModule) selectTrack(id string) {
+	n.mu.Lock()
+	valid := n.showing && slices.ContainsFunc(n.info.Tracks, func(track NowPlayingTrack) bool {
+		return track.ID == id
+	})
+	n.mu.Unlock()
+	if valid {
+		for _, fn := range n.onTrack.snapshot() {
+			fn(id)
+		}
+	}
+}
+
+func (n *NowPlayingModule) activatePlaylist(id string) {
+	n.mu.Lock()
+	valid := n.showing && slices.ContainsFunc(n.info.Playlists, func(playlist NowPlayingPlaylist) bool {
+		return playlist.ID == id
+	})
+	n.mu.Unlock()
+	if valid {
+		for _, fn := range n.onPlaylist.snapshot() {
+			fn(id)
+		}
+	}
 }
 
 // Control lets the media keys and the system's controls drive p, as an
@@ -285,8 +392,11 @@ func (n *NowPlayingModule) apply() {
 			state := [...]string{PlaybackPlaying: "playing", PlaybackPaused: "paused", PlaybackStopped: "stopped"}[min(max(n.info.State, 0), PlaybackStopped)]
 			info = &platform.NowPlayingInfo{
 				Title: n.info.Title, Artist: n.info.Artist, Album: n.info.Album,
-				Artwork:  n.info.Artwork,
-				Duration: max(n.info.Duration, 0), Position: n.positionLocked(),
+				Artwork: n.info.Artwork,
+				Lyrics:  n.info.Lyrics, TrackID: n.info.TrackID,
+				Tracks: n.info.Tracks, Playlists: n.info.Playlists,
+				ActivePlaylistID: n.info.ActivePlaylistID,
+				Duration:         max(n.info.Duration, 0), Position: n.positionLocked(),
 				Rate: n.rateLocked(), State: state,
 				Commands: platform.MediaCommand(n.commandsLocked()),
 			}
@@ -308,6 +418,10 @@ func (appHandler) MediaCommand(cmd platform.MediaCommand, position time.Duration
 		mediaCommand(cmd, position)
 	}
 }
+
+func (appHandler) NowPlayingTrackSelected(id string) { NowPlaying.selectTrack(id) }
+
+func (appHandler) NowPlayingPlaylistActivated(id string) { NowPlaying.activatePlaylist(id) }
 
 // command reports a command of the backend.
 func (n *NowPlayingModule) command(cmd platform.MediaCommand, position time.Duration) {

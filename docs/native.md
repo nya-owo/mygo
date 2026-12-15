@@ -392,6 +392,16 @@ defer release()
 itself, `NowPlaying.Sync` shows it. In browsers, `NowPlaying` is the
 page's Media Session.
 
+On Linux, `NowPlayingInfo` can also provide `Lyrics`, `Tracks`, `TrackID`,
+`Playlists` and `ActivePlaylistID`. MPRIS publishes lyrics as `xesam:asText`,
+the current track's surrounding queue through its read-only TrackList, and
+the supplied playlists through its Playlists interface. Register
+`OnTrackSelected` to handle `TrackList.GoTo` and `OnPlaylistActivated` to
+handle playlist activation. Apps that update playback without replacing the
+current track can use `SetQueue` and `SetPlaylists` to update those fields
+without resetting playback position or artwork. Other platform media
+controls ignore these fields.
+
 ## Network
 
 `mygo.Network` tells whether the computer is online and whether the
