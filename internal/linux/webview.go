@@ -36,7 +36,6 @@ var (
 	cairoRegionCreateRectangle       func(r *gdkRectangle) ptr
 	cairoRegionSubtractRectangle     func(region ptr, r *gdkRectangle) int32
 	cairoRegionUnion                 func(region, other ptr) int32
-	cairoRegionDestroy               func(region ptr)
 	gtkWidgetEvent                   func(w, event ptr) bool
 	gtkContainerGetFocusChild        func(c ptr) ptr
 	webViewsLoaded                   bool
@@ -60,7 +59,6 @@ func loadWebViews() {
 	mustBind(libCairo, &cairoRegionCreateRectangle, "cairo_region_create_rectangle")
 	mustBind(libCairo, &cairoRegionSubtractRectangle, "cairo_region_subtract_rectangle")
 	mustBind(libCairo, &cairoRegionUnion, "cairo_region_union")
-	mustBind(libCairo, &cairoRegionDestroy, "cairo_region_destroy")
 	mustBind(libGTK, &gtkWidgetEvent, "gtk_widget_event")
 	mustBind(libGTK, &gtkContainerGetFocusChild, "gtk_container_get_focus_child")
 	// GTK moves the keyboard with Tab through focus signals, which

@@ -1048,6 +1048,24 @@ func (w *Window) SetHasShadow(v bool) { w.do(func(n platform.Window) { n.SetHasS
 // HasShadow reports whether the window has a shadow.
 func (w *Window) HasShadow() bool { return get(w, platform.Window.HasShadow) }
 
+// SetInputRegion limits pointer input on Linux to the union of rects in
+// window-local logical pixels. Nil restores the whole window, an empty
+// slice passes everything through. Other platforms ignore it.
+func (w *Window) SetInputRegion(rects []Rectangle) {
+	w.do(func(n platform.Window) {
+		if setter, ok := n.(interface{ SetInputRegion([]platform.Rect) }); ok {
+			var region []platform.Rect
+			if rects != nil {
+				region = make([]platform.Rect, len(rects))
+				for i, r := range rects {
+					region[i] = platform.Rect(r)
+				}
+			}
+			setter.SetInputRegion(region)
+		}
+	})
+}
+
 // SetIgnoreMouseEvents makes the window transparent to mouse events.
 func (w *Window) SetIgnoreMouseEvents(v bool) {
 	w.do(func(n platform.Window) { n.SetIgnoreMouseEvents(v) })

@@ -80,6 +80,8 @@ type window struct {
 	layerAt *platform.Point
 
 	closed       bool
+	ignoreMouse  bool
+	inputRegion  []platform.Rect
 	programmatic bool
 	keepAbove    bool
 	// requested holds bounds set with SetBounds until the window manager
@@ -791,9 +793,40 @@ func (w *window) SetBackgroundColor(c platform.Color) {
 	}
 }
 
-func (w *window) SetOpacity(v float64)      { gtkWidgetSetOpacity(w.win, v) }
-func (w *window) Opacity() float64          { return gtkWidgetGetOpacity(w.win) }
-func (w *window) SetIgnoreMouseEvents(bool) {}
+func (w *window) SetOpacity(v float64) { gtkWidgetSetOpacity(w.win, v) }
+func (w *window) Opacity() float64     { return gtkWidgetGetOpacity(w.win) }
+func (w *window) SetIgnoreMouseEvents(ignore bool) {
+	if w.ignoreMouse != ignore {
+		w.ignoreMouse = ignore
+		w.applyInputRegion()
+	}
+}
+
+func (w *window) SetInputRegion(rects []platform.Rect) {
+	w.inputRegion = rects
+	if !w.ignoreMouse {
+		w.applyInputRegion()
+	}
+}
+
+func (w *window) applyInputRegion() {
+	if w.closed {
+		return
+	}
+	var region ptr
+	if w.ignoreMouse || w.inputRegion != nil {
+		region = cairoRegionCreate()
+		defer cairoRegionDestroy(region)
+		if !w.ignoreMouse {
+			for _, r := range w.inputRegion {
+				if r.Width > 0 && r.Height > 0 {
+					cairoRegionUnionRectangle(region, &gdkRectangle{X: int32(r.X), Y: int32(r.Y), Width: int32(r.Width), Height: int32(r.Height)})
+				}
+			}
+		}
+	}
+	gtkWidgetInputShapeCombineRegion(w.win, region)
+}
 func (w *window) SetContentProtection(bool) {}
 func (w *window) SetVibrancy(string)        {}
 func (w *window) SetActiveAppearance(bool)  {}
