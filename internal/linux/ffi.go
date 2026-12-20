@@ -268,6 +268,10 @@ var (
 	gtkWindowUnfullscreen               func(w ptr)
 	gtkWindowIsActive                   func(w ptr) bool
 	gtkWindowIsMaximized                func(w ptr) bool
+	gtkWidgetInputShapeCombineRegion    func(widget, region ptr)
+	cairoRegionCreate                   func() ptr
+	cairoRegionUnionRectangle           func(region ptr, r *gdkRectangle) int32
+	cairoRegionDestroy                  func(region ptr)
 	gtkWindowBeginMoveDrag              func(w ptr, button int32, rootX, rootY int32, timestamp uint32)
 	gtkWindowBeginResizeDrag            func(w ptr, edge, button int32, rootX, rootY int32, timestamp uint32)
 	gtkWindowAddAccelGroup              func(w, group ptr)
@@ -836,6 +840,10 @@ func load() error {
 	mustBind(t, &gtkRecentManagerRemoveItem, "gtk_recent_manager_remove_item")
 	mustBind(t, &gtkRecentManagerHasItem, "gtk_recent_manager_has_item")
 	mustBind(libCairo, &cairoSurfaceWriteToPNGStream, "cairo_surface_write_to_png_stream")
+	mustBind(libGTK, &gtkWidgetInputShapeCombineRegion, "gtk_widget_input_shape_combine_region")
+	mustBind(libCairo, &cairoRegionCreate, "cairo_region_create")
+	mustBind(libCairo, &cairoRegionUnionRectangle, "cairo_region_union_rectangle")
+	mustBind(libCairo, &cairoRegionDestroy, "cairo_region_destroy")
 	mustBind(libCairo, &cairoSurfaceDestroy, "cairo_surface_destroy")
 
 	if libIndicator != 0 {
