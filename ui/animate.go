@@ -59,6 +59,10 @@ func (p *Painter) RepaintAfter(d time.Duration) {
 		t.cancel()
 	}
 	cancel := e.schedule(at.Sub(e.clock()), func() {
+		// Painting again is a frame's, as AnimationFrame's is, and nothing
+		// the app handled: OnHandled, which has a view read all it shows
+		// again, does not run for it.
+		e.handled--
 		delete(rt.due, id)
 		if e.alive(id, gen) {
 			e.mark(id, dirtyPaint)

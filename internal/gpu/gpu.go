@@ -251,6 +251,10 @@ type Builder struct {
 	// columns (ImageDownPass, ImageBlurPass). Without it, images draw
 	// unblurred.
 	BlurredImage func(img *scene.Image, bk scene.Backdrop) uintptr
+	// BlurredSize, unless nil, returns how large the texture BlurredImage
+	// returns for w×h texels is, which are at its start, the last of them
+	// repeated beyond.
+	BlurredSize func(w, h int) (tw, th int)
 	// Wide draws the colors of scenes outside the sRGB gamut
 	// (Scene.Wide), for a target that keeps them, as Metal's float16
 	// drawables do; without it, their nearest sRGB colors.
@@ -721,6 +725,9 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 					continue
 				}
 				tex = b.BlurredImage(img, bk)
+				if b.BlurredSize != nil {
+					w, h = b.BlurredSize(w, h)
+				}
 				src, iw, ih = bk.ImageSrc(op.Src), float32(w), float32(h)
 			} else {
 				tex = image(img)

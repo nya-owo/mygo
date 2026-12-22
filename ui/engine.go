@@ -1513,7 +1513,7 @@ func (e *engine) handle(fn func()) {
 // an input event any handler heard, and after the functions of After and
 // Post. It is for an app whose state is plain Go fields its handlers change,
 // to have the bindings that show it read it again. Frames (OnFrame, an
-// Animated) do not run it. nil takes it away.
+// Animated, RepaintAfter) do not run it. nil takes it away.
 func (c *Context) OnHandled(fn func()) { c.e.onHandled = fn }
 
 // tellHandled runs onHandled if handlers ran since they were n.

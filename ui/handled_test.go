@@ -3,6 +3,8 @@ package ui
 import (
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/style"
 )
 
 // What OnHandled was given runs once after the handlers of an event, a timer
@@ -42,5 +44,29 @@ func TestOnHandled(t *testing.T) {
 	tt.Advance(time.Minute)
 	if told != was+1 {
 		t.Errorf("told %d times for a timer, want 1", told-was)
+	}
+}
+
+// A drawing asking to be painted again later is a frame's doing: OnHandled
+// does not run for it, or a view reading all it shows again there would do so
+// as often as the drawing moves.
+func TestOnHandledRepaintAfter(t *testing.T) {
+	var told, painted int
+	tt := NewTester(func() {
+		Current().OnHandled(func() { told++ })
+		Box().Style(style.Width(40), style.Height(40)).Draw(func(p *Painter, _ Rect) {
+			painted++
+			p.RepaintAfter(time.Second)
+		})
+	}, 300, 200)
+	was, drew := told, painted
+	for range 3 {
+		tt.Advance(time.Second)
+	}
+	if painted < drew+3 {
+		t.Fatalf("painted %d times in three seconds, want 3", painted-drew)
+	}
+	if told != was {
+		t.Errorf("told %d times for a drawing painted again, want none", told-was)
 	}
 }
