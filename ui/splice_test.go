@@ -25,7 +25,7 @@ func TestPainterScene(t *testing.T) {
 	}
 	tt := NewTester(func() {
 		Text("over")
-		Box().Style(style.Absolute, style.Width(100), style.Height(50)).Draw(func(p *Painter, r Rect) {
+		Box().Style(style.Position(style.Absolute), style.Width(100), style.Height(50)).Draw(func(p *Painter, r Rect) {
 			from, glyphs := len(p.s.Ops), int32(len(p.s.Glyphs))
 			p.Scene(&other)
 			ops := p.s.Ops[from:]
