@@ -1329,9 +1329,9 @@ func (r *Renderer) buildScene(s *scene.Scene, b *gpu.Builder) (*scene.Scene, err
 	if r.built.image == nil {
 		r.built.image, r.built.chroma, r.built.blurred = r.imageView, r.chromaView, r.blurImage
 	}
-	b.BlurredImage, b.Chroma = r.built.blurred, r.built.chroma
+	b.BlurredImage, b.BlurredSize, b.Chroma = r.built.blurred, blurredSize, r.built.chroma
 	s = b.Build(s, r.built.image)
-	b.BlurredImage, b.Chroma = nil, nil
+	b.BlurredImage, b.BlurredSize, b.Chroma = nil, nil, nil
 	if err := r.syncStops(b); err != nil {
 		return nil, err
 	}
@@ -1696,9 +1696,8 @@ func (r *Renderer) blurImage(img *scene.Image, bk scene.Backdrop) uintptr {
 	if source != nil && source.srv == src && source.ver == img.Version() && source.w == img.W && source.h == img.H {
 		key = imageBlurKey{image: img.ID(), version: source.ver, generation: source.gen, size: image.Pt(source.w, source.h), blur: bk}
 	}
-	if r.used == len(r.blurred) {
-		r.blurred = append(r.blurred, blurredTexture{})
-	}
+	tw, th := blurredSize(w, h)
+	r.takeBlurred(key, tw, th)
 	out := &r.blurred[r.used]
 	r.used++
 	out.lastFrame = r.frame
@@ -1714,8 +1713,8 @@ func (r *Renderer) blurImage(img *scene.Image, bk scene.Backdrop) uintptr {
 			}
 		}
 	}
-	if out.tex == 0 || out.w != w || out.h != h {
-		if r.newTarget(&out.texture, w, h, true) != nil {
+	if out.tex == 0 || out.w != tw || out.h != th {
+		if r.newTarget(&out.texture, tw, th, true) != nil {
 			return 0
 		}
 	}
@@ -1737,8 +1736,55 @@ func (r *Renderer) blurImage(img *scene.Image, bk scene.Backdrop) uintptr {
 		r.pass(r.blurPS, r.blurTmp[0].srv, &r.blurTmp[1], w, h, gpu.ImageBlurPass(bk, [2]int32{1, 0}))
 		r.pass(r.blurPS, r.blurTmp[1].srv, &out.texture, w, h, gpu.ImageBlurPass(bk, [2]int32{0, 1}))
 	}
+	// The last texels again beyond the image, which drawing it reads at its
+	// edges, as it would clamped to a texture of its own size.
+	ctxCall(ctx, ctxOMSetRenderTargets, 0, 0, 0)
+	col := box{Left: uint32(w - 1), Right: uint32(w), Bottom: uint32(h), Back: 1}
+	ctxCall(ctx, ctxCopySubresourceRegion, out.tex, 0, uintptr(w), 0, 0, out.tex, 0, uintptr(unsafe.Pointer(&col)))
+	row := box{Top: uint32(h - 1), Right: uint32(w + 1), Bottom: uint32(h), Back: 1}
+	ctxCall(ctx, ctxCopySubresourceRegion, out.tex, 0, 0, uintptr(h), 0, out.tex, 0, uintptr(unsafe.Pointer(&row)))
 	out.key = key
 	return out.srv
+}
+
+// blurredSize returns the size of the texture an image blurred into w×h
+// texels goes to: in steps, and a texel larger at least, so that one whose
+// size moves from frame to frame, as a word growing sharp does, goes to the
+// same few textures.
+func blurredSize(w, h int) (tw, th int) {
+	const step = 64
+	return (w/step + 1) * step, (h/step + 1) * step
+}
+
+// takeBlurred puts at r.used the texture the next blur of the frame, of
+// w×h pixels, goes to: the one holding it already (key), or one of its
+// size, wherever it is, since the blurs after one that comes or goes
+// change places, and making a texture costs more than drawing into it.
+// With neither, it is one the last frame did not use, or a new one.
+func (r *Renderer) takeBlurred(key imageBlurKey, w, h int) {
+	size, idle := -1, -1
+	for i := r.used; i < len(r.blurred); i++ {
+		b := &r.blurred[i]
+		if key.image != 0 && b.key == key {
+			size = i
+			break
+		}
+		if size < 0 && b.tex != 0 && b.w == w && b.h == h {
+			size = i
+		}
+		if idle < 0 && b.lastFrame+1 < r.frame {
+			idle = i
+		}
+	}
+	at := size
+	if at < 0 {
+		at = idle
+	}
+	if at < 0 {
+		at = len(r.blurred)
+		r.blurred = append(r.blurred, blurredTexture{})
+	}
+	r.blurred[r.used], r.blurred[at] = r.blurred[at], r.blurred[r.used]
 }
 
 // readBackdrop computes the backdrop bk of what the target drawn holds,

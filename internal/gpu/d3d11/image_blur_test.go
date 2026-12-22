@@ -156,3 +156,41 @@ func BenchmarkStillImageBlur(b *testing.B) {
 		b.ReportMetric(float64(gpuTime.Nanoseconds())/1e6/float64(b.N), "GPU-ms/frame")
 	}
 }
+
+// Blurs whose sizes move a little from frame to frame, and that change places
+// as one before them comes and goes, go to the textures there are.
+func TestBlurredTexturesReused(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	s := stillBlurScene(128)
+	r, err := New(hiddenWindow(t, s.Width, s.Height))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	defer r.Release()
+	blurred := s.Ops[0]
+	first := blurred
+	first.Image = scene.NewImageRGBA(200, 200, bytes.Repeat([]byte{0, 80, 160, 255}, 200*200))
+	first.Src = scene.Rect{W: 200, H: 200}
+	draw := func(i int) {
+		t.Helper()
+		op := blurred
+		op.Src.W -= float32(i % 8)
+		if s.Ops = []scene.Op{op}; i%2 == 0 {
+			s.Ops = []scene.Op{first, op}
+		}
+		if _, err := r.drawFrame(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	made := map[uintptr]bool{}
+	for i := range 24 {
+		draw(i)
+		for j := range r.blurred {
+			made[r.blurred[j].tex] = true
+		}
+	}
+	if len(made) > 4 {
+		t.Errorf("24 frames of one or two blurs made %d textures", len(made))
+	}
+}
