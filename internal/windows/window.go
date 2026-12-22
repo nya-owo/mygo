@@ -9,6 +9,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/egoist/mygo/internal/gpu/d3d11/device"
 	"github.com/egoist/mygo/internal/platform"
 )
 
@@ -346,10 +347,22 @@ func initialWindowBounds(o *platform.WindowOptions, s dipSpace) rect {
 // to show without a redirection bitmap; make it only when they need it.
 func (w *window) needsNoRedirect(compose func() *composition) bool {
 	o := w.opts
+	if w.presentsByBitBlt() {
+		return false
+	}
 	if o.Flyout != nil || o.Transparent && o.Surface {
 		return compose() != nil
 	}
 	return !o.Surface && o.Transparent || o.Vibrancy != "" && systemBackdrops() && (!w.hiddenTitleBar && !o.Surface || compose() != nil)
+}
+
+// presentsByBitBlt reports a window whose renderer needs the redirection
+// bitmap to present into (device.BitBltPresentation). The bitmap covers the
+// system's material, which the window goes without; one that must be clear
+// keeps showing through the compositor.
+func (w *window) presentsByBitBlt() bool {
+	o := w.opts
+	return o.Surface && !o.Transparent && o.Flyout == nil && device.BitBltPresentation()
 }
 
 func (w *window) styles() (style, ex uint32) {
@@ -1931,6 +1944,9 @@ func (w *window) buttonsDark() bool {
 }
 
 func (w *window) SetVibrancy(material string) {
+	if w.presentsByBitBlt() {
+		material = ""
+	}
 	w.vibrancy = material
 	w.applyTransparentFramePolicy()
 	backdrop := backdropFor(material)

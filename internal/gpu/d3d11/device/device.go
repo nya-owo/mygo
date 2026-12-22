@@ -31,6 +31,11 @@ func SystemDir() string {
 	return syscall.UTF16ToString(buf[:n])
 }
 
+// BitBltPresentation reports whether opaque windows of native UI present by
+// bitblt, into the bitmap DWM keeps of a window, rather than flip: some
+// display drivers garble the colors of the flip model (nya-owo/cloudy#306).
+func BitBltPresentation() bool { return os.Getenv("MYGO_D3D_COMPAT") == "1" }
+
 // New creates a Direct3D 11 device and its immediate context, on the GPU
 // or, when there is none, with Windows' software rasterizer (WARP), which
 // software reports. The caller releases the device and the context.
