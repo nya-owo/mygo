@@ -62,10 +62,10 @@ func (hs *rowHeights) index() {
 
 // estimate returns the height of rows not measured.
 func (hs *rowHeights) estimate() float64 {
+	hs.index()
 	if hs.assumed {
 		return hs.def
 	}
-	hs.index()
 	if k := hs.pcount[len(hs.blocks)]; k > 0 {
 		return hs.psum[len(hs.blocks)] / float64(k)
 	}
@@ -77,10 +77,10 @@ func (hs *rowHeights) estimate() float64 {
 // where none are measured nearby. A walk stepping through a bulk of
 // one height reads that bulk's height, not the whole list's average.
 func (hs *rowHeights) localEstimate(i int) float64 {
+	hs.index()
 	if hs.assumed {
 		return hs.def
 	}
-	hs.index()
 	b := i / heightBlock
 	lo, _ := hs.block(b - 16)
 	hi, _ := hs.block(b + 16)
