@@ -260,8 +260,10 @@ func (p *Painter) ShaderFill(fx *scene.Effect, box Rect, in ShaderInput, fn func
 				ox, oy = inv.Point(at.Point(ox, oy))
 			}
 		}
+		// The shapes carry the painter's opacity in their colors, which the
+		// shader's are painted in place of.
 		p.s.Ops = append(p.s.Ops, scene.Op{Kind: scene.OpEffect, Rect: bounds, Transform: op.Transform,
-			Start: int32(len(p.s.Effects)), Opacity: op.Opacity})
+			Start: int32(len(p.s.Effects)), Opacity: p.opacity})
 		fop := in.op(fx)
 		fop.Glyphs, fop.Origin = [2]int32{masks, end}, [2]float32{ox, oy}
 		p.s.Effects = append(p.s.Effects, fop)
