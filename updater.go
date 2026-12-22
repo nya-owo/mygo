@@ -155,6 +155,29 @@ func (u *UpdaterModule) Prereleases() bool { return prereleases.Load() }
 // default, lists the releases.
 func (u *UpdaterModule) SetPrereleaseTag(tag string) { prereleaseTag.Store(&tag) }
 
+// feedVariant is what SetFeedVariant set.
+var feedVariant atomic.Pointer[string]
+
+// SetFeedVariant has Check read, before each manifest of the feed, the one
+// whose name has variant before its extension, as
+// update-linux-amd64-gtk4.json for "-gtk4", and the feed's own only where
+// that one is not there: for an app whose next versions need more of the
+// system than those before, which publishes them apart and has only the
+// systems that have it look there. The empty variant, the default, reads
+// the feed's own alone.
+func (u *UpdaterModule) SetFeedVariant(variant string) { feedVariant.Store(&variant) }
+
+// variantOf returns the manifest of the variant set (SetFeedVariant) for
+// the one at url, or "" for none.
+func variantOf(url string) string {
+	v := feedVariant.Load()
+	name, ok := strings.CutSuffix(url, ".json")
+	if v == nil || *v == "" || !ok {
+		return ""
+	}
+	return name + *v + ".json"
+}
+
 func prereleaseFrom() string {
 	if p := prereleaseTag.Load(); p != nil {
 		return *p
@@ -214,8 +237,7 @@ func newestManifest(ctx context.Context, feed, pre string) (update.Manifest, err
 		release.m, release.err = getManifest(ctx, feed)
 	}
 	p := <-prerelease
-	var status *statusError
-	none := errors.As(p.err, &status) && status.code == http.StatusNotFound
+	none := isNotFound(p.err)
 	switch {
 	case p.err != nil && !none:
 		return update.Manifest{}, p.err
@@ -227,8 +249,31 @@ func newestManifest(ctx context.Context, feed, pre string) (update.Manifest, err
 	return p.m, nil
 }
 
-// getManifest fetches the manifest at url.
+// getManifest fetches the manifest at url, or that of the variant set in
+// its place (SetFeedVariant). Both are asked at once, as a check waits on
+// slow networks.
 func getManifest(ctx context.Context, url string) (update.Manifest, error) {
+	variant := variantOf(url)
+	if variant == "" {
+		return fetchManifest(ctx, url)
+	}
+	type answer struct {
+		m   update.Manifest
+		err error
+	}
+	own := make(chan answer, 1)
+	go func() {
+		m, err := fetchManifest(ctx, url)
+		own <- answer{m, err}
+	}()
+	if m, err := fetchManifest(ctx, variant); !isNotFound(err) {
+		return m, err
+	}
+	a := <-own
+	return a.m, a.err
+}
+
+func fetchManifest(ctx context.Context, url string) (update.Manifest, error) {
 	var m update.Manifest
 	body, err := httpGet(ctx, url)
 	if err != nil {
@@ -576,7 +621,8 @@ func cleanUpdateLeftovers() {
 // A URL on GitHub it cannot reach, as from networks that block it, it
 // fetches through each of the mirrors set (SetMirrors) in turn: what it
 // fetches is checked against the app's key all the same, so a mirror only
-// carries the bytes, and need not be trusted.
+// carries the bytes, and need not be trusted. A file that GitHub, or a
+// mirror of it, says is not there gives that error (isNotFound).
 func httpGet(ctx context.Context, rawURL string) (io.ReadCloser, error) {
 	if mirrorsOnly.Load() && onGitHub(rawURL) && len(mirrorList()) > 0 {
 		// The listener chose a mirror: GitHub is not asked at all.
@@ -590,12 +636,16 @@ func httpGet(ctx context.Context, rawURL string) (io.ReadCloser, error) {
 		return nil, err
 	}
 	body, err := httpGetOnce(ctx, rawURL)
-	if err == nil || ctx.Err() != nil || !onGitHub(rawURL) {
+	if err == nil || ctx.Err() != nil || !onGitHub(rawURL) || isNotFound(err) {
 		return body, err
 	}
 	for _, prefix := range mirrorList() {
-		if b, merr := httpGetOnce(ctx, prefix+rawURL); merr == nil {
+		b, merr := httpGetOnce(ctx, prefix+rawURL)
+		if merr == nil {
 			return b, nil
+		}
+		if isNotFound(merr) {
+			err = merr // GitHub's answer, where GitHub itself gave none
 		}
 		if ctx.Err() != nil {
 			break
@@ -691,6 +741,12 @@ type statusError struct {
 }
 
 func (e *statusError) Error() string { return "GET " + e.url + ": " + e.status }
+
+// isNotFound reports whether err is a server's that has no such file.
+func isNotFound(err error) bool {
+	var status *statusError
+	return errors.As(err, &status) && status.code == http.StatusNotFound
+}
 
 func isLoopback(host string) bool {
 	if host == "localhost" {
