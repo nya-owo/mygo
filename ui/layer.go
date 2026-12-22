@@ -859,6 +859,7 @@ func (e *engine) stopTimers() {
 
 // runTimers runs the timers due at now.
 func (e *engine) runTimers(now time.Time) {
+	defer e.tellHandled(e.handled)
 	for {
 		i := slices.IndexFunc(e.timers, func(t *timer) bool { return !t.at.After(now) })
 		if i < 0 || e.closed {

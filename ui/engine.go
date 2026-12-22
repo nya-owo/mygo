@@ -644,8 +644,12 @@ type engine struct {
 	// keys the focus left (FocusGroup, OverlayShortcut). afterEvent is
 	// what the watchers leave to run once the event was handled
 	// (OnPressOutside).
-	watchers     []func(ev *platform.SurfaceEvent)
-	afterEvent   []func()
+	watchers   []func(ev *platform.SurfaceEvent)
+	afterEvent []func()
+	// onHandled runs once handlers ran (Context.OnHandled), which handled
+	// counts.
+	onHandled    func()
+	handled      uint64
 	focusMoved   []func(from, to nodeID)
 	beforeLayout []func()
 	groupKeys    func(k KeyEvent) bool
@@ -1500,7 +1504,23 @@ func (c *Context) enter() func() {
 // untracked, its changes batched.
 func (e *engine) handle(fn func()) {
 	defer e.ctx.enter()()
+	e.handled++
 	handle(fn)
+}
+
+// OnHandled has fn run on the main thread each time handlers of the window
+// ran, as a handler, once for all that an event or the timers due ran: after
+// an input event any handler heard, and after the functions of After and
+// Post. It is for an app whose state is plain Go fields its handlers change,
+// to have the bindings that show it read it again. Frames (OnFrame, an
+// Animated) do not run it. nil takes it away.
+func (c *Context) OnHandled(fn func()) { c.e.onHandled = fn }
+
+// tellHandled runs onHandled if handlers ran since they were n.
+func (e *engine) tellHandled(n uint64) {
+	if e.onHandled != nil && e.handled != n && !e.closed {
+		e.handle(e.onHandled)
+	}
 }
 
 // Theme returns the window's theme. A binding, memo or effect reading it
@@ -1563,7 +1583,12 @@ func (c *Context) SetThemes(light, dark *Theme) {
 
 // Post runs fn on the main thread soon: the way to change signals from
 // another goroutine. It is safe from any goroutine.
-func (c *Context) Post(fn func()) { c.e.host.post(func() { c.e.handle(fn) }) }
+func (c *Context) Post(fn func()) {
+	c.e.host.post(func() {
+		defer c.e.tellHandled(c.e.handled)
+		c.e.handle(fn)
+	})
+}
 
 // Now returns the time: the frame's while one is being made, else the
 // window's clock, as in handlers and in what After runs (a Tester's clock
