@@ -423,6 +423,11 @@ ui.Box().Draw(func(p *ui.Painter, r ui.Rect) {
 })
 ```
 
+`p.RepaintWithin(d, slack)` may wait `slack` longer, to paint in the
+frame another drawing's timer asks for between `d` and `d+slack`: slow
+drawings beside each other, as a progress bar over a drifting backdrop,
+then share frames.
+
 For
 simulations and drawings that step state every frame, use a frame loop
 (`ui.OnFrame`, see [Motion](motion.md#frame-loops)) that calls

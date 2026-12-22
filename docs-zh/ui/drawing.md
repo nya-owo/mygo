@@ -249,6 +249,8 @@ ui.Box().Draw(func(p *ui.Painter, r ui.Rect) {
 })
 ```
 
+`p.RepaintWithin(d, slack)` 可以多等 `slack`：在 `d` 到 `d+slack` 之间，如果有别的绘制定时重绘，就在那一帧里一起重绘。这样挨在一起的慢速绘制（例如缓慢飘动的背景上的进度条）可以共用一帧。
+
 对于每帧推进状态的模拟和绘制，用调用 `Repaint` 的帧循环（`ui.OnFrame`，见[动效](motion.md#帧循环)）。
 
 自定义材质和 GPU 着色器见 [`Element.Material`](styling.md#材质和效果)、[着色器](shaders.md)和 [Liquid Glass](../plugins/glass.md)。样式上的声明式过渡见[动效](motion.md)。

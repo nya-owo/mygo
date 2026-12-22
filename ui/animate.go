@@ -40,7 +40,15 @@ func (p *Painter) AnimationFrame() {
 //	})
 //
 // Tests move the time with Tester.Advance.
-func (p *Painter) RepaintAfter(d time.Duration) {
+func (p *Painter) RepaintAfter(d time.Duration) { p.RepaintWithin(d, 0) }
+
+// RepaintWithin is RepaintAfter for a drawing that may wait slack longer:
+// it paints with the first element RepaintAfter or RepaintWithin paints
+// between d and d+slack from now, in that frame, and by itself at
+// d+slack when none did. Several drawings that move slowly beside each
+// other, each at its own pace, then share frames rather than have one
+// drawn for each of them.
+func (p *Painter) RepaintWithin(d, slack time.Duration) {
 	if p.at == 0 || p.copying {
 		return
 	}
@@ -51,7 +59,8 @@ func (p *Painter) RepaintAfter(d time.Duration) {
 		e.repaints = rt
 	}
 	id, gen := p.at, e.n(p.at).gen
-	at := e.time().Add(max(d, 0))
+	from := e.time().Add(max(d, 0))
+	at := from.Add(max(slack, 0))
 	if t, ok := rt.due[id]; ok {
 		if t.gen == gen && !at.Before(t.at) {
 			return // a timer paints it as soon already
@@ -66,9 +75,26 @@ func (p *Painter) RepaintAfter(d time.Duration) {
 		delete(rt.due, id)
 		if e.alive(id, gen) {
 			e.mark(id, dirtyPaint)
+			rt.join(e)
 		}
 	})
-	rt.due[id] = repaintTimer{gen: gen, at: at, cancel: cancel}
+	rt.due[id] = repaintTimer{gen: gen, from: from, at: at, cancel: cancel}
+}
+
+// join paints, in the frame a timer just asked for, the other drawings
+// that may paint by now.
+func (rt *repaintTimers) join(e *engine) {
+	now := e.clock()
+	for id, t := range rt.due {
+		if t.from.After(now) || !t.from.Before(t.at) {
+			continue // not yet, or at its own time alone
+		}
+		t.cancel()
+		delete(rt.due, id)
+		if e.alive(id, t.gen) {
+			e.mark(id, dirtyPaint)
+		}
+	}
 }
 
 // repaintTimers are the timers of the drawings that asked to paint again
@@ -77,9 +103,10 @@ func (p *Painter) RepaintAfter(d time.Duration) {
 type repaintTimers struct{ due map[nodeID]repaintTimer }
 
 type repaintTimer struct {
-	gen    uint32
-	at     time.Time
-	cancel func()
+	gen uint32
+	// from is when another's frame may paint it, at when its timer does.
+	from, at time.Time
+	cancel   func()
 }
 
 // Now returns the time of the frame being painted.

@@ -302,3 +302,44 @@ func TestRepaintAfter(t *testing.T) {
 		t.Fatalf("gone, it painted %d more times, asking for frames: %v", draws-n, tt.FrameRequested())
 	}
 }
+
+// RepaintWithin paints a drawing in the frame another's timer asks for,
+// once it may, and by itself at the end of its slack.
+func TestRepaintWithin(t *testing.T) {
+	const ms = time.Millisecond
+	fast, slow := 0, 0
+	moving := true
+	tt := NewTester(func() {
+		Box().Style(style.Width(20), style.Height(20)).Draw(func(p *Painter, r Rect) {
+			fast++
+			if moving {
+				p.RepaintAfter(30 * ms)
+			}
+		})
+		Box().Style(style.Width(20), style.Height(20)).Draw(func(p *Painter, r Rect) {
+			slow++
+			p.RepaintWithin(50*ms, 40*ms)
+		})
+	}, 100, 100)
+	tt.Advance(30 * ms)
+	if fast != 2 || slow != 1 {
+		t.Fatalf("at 30 ms painted %d and %d times, want 2 and 1", fast, slow)
+	}
+	tt.Advance(30 * ms) // at 60 ms, the slow one may
+	if fast != 3 || slow != 2 {
+		t.Fatalf("at 60 ms painted %d and %d times, want 3 and 2", fast, slow)
+	}
+	moving = false
+	tt.Advance(30 * ms) // at 90 ms, 30 after it painted: not yet
+	if fast != 4 || slow != 2 {
+		t.Fatalf("at 90 ms painted %d and %d times, want 4 and 2", fast, slow)
+	}
+	tt.Advance(50 * ms) // at 140 ms it may, but nothing else paints
+	if slow != 2 {
+		t.Fatal("painted alone before its slack was over")
+	}
+	tt.Advance(10 * ms)
+	if fast != 4 || slow != 3 {
+		t.Fatalf("at 150 ms painted %d and %d times, want 4 and 3", fast, slow)
+	}
+}
