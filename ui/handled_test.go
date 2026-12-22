@@ -14,7 +14,7 @@ func TestOnHandled(t *testing.T) {
 		c := Current()
 		c.OnHandled(func() { told++; rev.Set(told) })
 		Button("Go").OnClick(func() { clicks++ })
-		Button("Later").OnClick(func() { c.After(10*time.Millisecond, func() {}) })
+		Button("Later").OnClick(func() { c.After(time.Minute, func() {}) })
 		Text(func() string {
 			rev.Get()
 			return map[bool]string{true: "clicked", false: "not yet"}[clicks > 0]
@@ -39,7 +39,7 @@ func TestOnHandled(t *testing.T) {
 		t.Fatal(err)
 	}
 	was = told
-	tt.Advance(50 * time.Millisecond)
+	tt.Advance(time.Minute)
 	if told != was+1 {
 		t.Errorf("told %d times for a timer, want 1", told-was)
 	}
