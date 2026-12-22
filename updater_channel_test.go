@@ -121,3 +121,58 @@ func TestUpdaterPrereleaseTagMirror(t *testing.T) {
 		}
 	}
 }
+
+// With a variant set, a check reads its manifest where there is one, and
+// the feed's own only where there is none: not where the variant's could
+// not be read, which would offer the version for other systems.
+func TestUpdaterFeedVariant(t *testing.T) {
+	variant := func(path string) string { return strings.TrimSuffix(path, ".json") + "-gtk4.json" }
+	for _, tc := range []struct {
+		name     string
+		versions map[string]string
+		opts     checkOptions
+		want     string
+		fails    bool
+	}{
+		{"the variant's", map[string]string{channelRelease: "1.5.2", variant(channelRelease): "1.6.0"}, checkOptions{}, "1.6.0", false},
+		{"none yet", map[string]string{channelRelease: "1.5.2"}, checkOptions{}, "1.5.2", false},
+		{"not to reach", map[string]string{channelRelease: "1.5.2", variant(channelRelease): "broken"}, checkOptions{}, "", true},
+		{"the preview's", map[string]string{
+			channelRelease: "1.5.2", channelPreviews: "1.5.5-preview.4", variant(channelPreviews): "1.6.0-preview.1",
+		}, checkOptions{pre: true, tag: "preview"}, "1.6.0-preview.1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			channelServer(t, tc.versions)
+			Updater.SetFeedVariant("-gtk4")
+			defer Updater.SetFeedVariant("")
+			up, err := checkUpdate(context.Background(), channelFeed, "key", "1.5.1", tc.opts)
+			if (err != nil) != tc.fails {
+				t.Fatalf("err %v", err)
+			}
+			got := ""
+			if up != nil {
+				got = up.Version
+			}
+			if got != tc.want {
+				t.Errorf("found %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// Where GitHub cannot be reached, a mirror tells that the variant has no
+// manifest yet, and the feed's own is read.
+func TestUpdaterFeedVariantMirror(t *testing.T) {
+	const mirror = "/https://github.com"
+	channelServer(t, map[string]string{
+		channelRelease: "broken", strings.TrimSuffix(channelRelease, ".json") + "-gtk4.json": "broken",
+		mirror + channelRelease: "1.5.2",
+	})
+	Updater.SetMirrors("https://mirror.example.com/")
+	Updater.SetFeedVariant("-gtk4")
+	defer func() { Updater.SetMirrors(); Updater.SetFeedVariant("") }()
+	up, err := checkUpdate(context.Background(), channelFeed, "key", "1.5.1", checkOptions{})
+	if err != nil || up == nil || up.Version != "1.5.2" {
+		t.Fatalf("%+v, %v", up, err)
+	}
+}

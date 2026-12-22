@@ -50,6 +50,9 @@ func (u *UpdaterModule) CheckAny(ctx context.Context) (*Update, error) {
 // SetPrereleaseTag does nothing: browsers do not update apps.
 func (u *UpdaterModule) SetPrereleaseTag(tag string) {}
 
+// SetFeedVariant does nothing: browsers do not update apps.
+func (u *UpdaterModule) SetFeedVariant(variant string) {}
+
 // SetPrereleases does nothing: browsers do not update apps.
 func (u *UpdaterModule) SetPrereleases(on bool) {}
 
