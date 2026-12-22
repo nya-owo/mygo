@@ -285,6 +285,23 @@ func TestListScrollBarDragReachesTheEnd(t *testing.T) {
 	}
 }
 
+// Rows assumed to be of one height count as it while they are not measured,
+// though the first one, which is, is far taller.
+func TestListAssumedRowHeight(t *testing.T) {
+	var l *ListElement[int, int]
+	NewTester(func() {
+		l = List(ints(1000), self, laBoxRow(func(i int) float32 {
+			if i == 0 {
+				return 300
+			}
+			return 20
+		})).Style(laFlat).RowStyle(laFlat).AssumedRowHeight(20)
+	}, 300, 400)
+	if h := l.ContentHeight(); h != 300+999*20 {
+		t.Errorf("the rows are %v high together", h)
+	}
+}
+
 // A drag of the thumb moves through the rows as far as the pointer moves
 // along the track, though the rows measured meanwhile turn out much
 // shorter than estimated from the tall rows at the top.

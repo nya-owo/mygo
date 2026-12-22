@@ -551,6 +551,15 @@ func (l *ListElement[T, K]) EstimatedRowHeight(h float32) *ListElement[T, K] {
 	return l
 }
 
+// AssumedRowHeight is EstimatedRowHeight of rows known to be h high but for a
+// few: the rows not measured count as h however high the ones measured are.
+// The scroll bar of a list that starts with something tall, as the head of
+// an album over its songs, is then as long as it stays.
+func (l *ListElement[T, K]) AssumedRowHeight(h float32) *ListElement[T, K] {
+	l.v.hs.def, l.v.hs.assumed = float64(h), true
+	return l
+}
+
 // Overscan makes n rows beyond each edge of the view, 2 by default, for
 // Tab to reach and assistive technology to read.
 func (l *ListElement[T, K]) Overscan(n int) *ListElement[T, K] {

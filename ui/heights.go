@@ -18,8 +18,10 @@ type rowHeights struct {
 	// ids are the indexes of the blocks with measured rows, in order.
 	ids    []int
 	blocks []*heights
-	// def is the estimate while no row is measured.
-	def float64
+	// def is the estimate while no row is measured, and with assumed,
+	// after too.
+	def     float64
+	assumed bool
 	// psum and pcount sum the heights and the counts of measured rows of
 	// the blocks before each, up to date unless dirty.
 	psum   []float64
@@ -61,6 +63,9 @@ func (hs *rowHeights) index() {
 // estimate returns the height of rows not measured.
 func (hs *rowHeights) estimate() float64 {
 	hs.index()
+	if hs.assumed {
+		return hs.def
+	}
 	if k := hs.pcount[len(hs.blocks)]; k > 0 {
 		return hs.psum[len(hs.blocks)] / float64(k)
 	}
@@ -73,6 +78,9 @@ func (hs *rowHeights) estimate() float64 {
 // one height reads that bulk's height, not the whole list's average.
 func (hs *rowHeights) localEstimate(i int) float64 {
 	hs.index()
+	if hs.assumed {
+		return hs.def
+	}
 	b := i / heightBlock
 	lo, _ := hs.block(b - 16)
 	hi, _ := hs.block(b + 16)
