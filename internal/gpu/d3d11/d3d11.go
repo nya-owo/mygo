@@ -420,6 +420,14 @@ type Renderer struct {
 	video       videoState
 	frame       uint64
 	swept       uint64 // the frame of the last sweep
+	// trimAt and trimFrame are when trimDrawing last looked, and the frame
+	// then, and builtFrame the last frame built, whose images and targets
+	// say what is used; backNeed and blurNeed the largest backdrop and blur
+	// passes frames needed since.
+	trimAt             time.Time
+	trimFrame          uint64
+	builtFrame         uint64
+	backNeed, blurNeed image.Point
 	// idle tells that TrimIdle gave back what frames took, since the
 	// last frame drawn (sharedDevice.idle).
 	idle bool
@@ -1075,6 +1083,7 @@ func (r *Renderer) Render(s *scene.Scene) error {
 	if err != nil {
 		return err
 	}
+	r.trimDrawing()
 	if !drawn {
 		if !r.presentsUncapped() {
 			r.waitRefresh()
@@ -1183,6 +1192,7 @@ func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	r.builtFrame = r.frame
 	var part *gpu.Part
 	r.redrew = redrewWhole
 	if r.ctx1 != 0 {
@@ -1691,10 +1701,12 @@ func (r *Renderer) blurImage(img *scene.Image, bk scene.Backdrop) uintptr {
 	}
 	out := &r.blurred[r.used]
 	r.used++
+	out.lastFrame = r.frame
 	if key.image != 0 && out.key == key {
 		return out.srv
 	}
 	out.key = imageBlurKey{}
+	r.blurNeed = image.Pt(max(r.blurNeed.X, w), max(r.blurNeed.Y, h))
 	for i := range r.blurTmp {
 		if t := &r.blurTmp[i]; t.w < w || t.h < h {
 			if r.newTarget(t, max(w, t.w), max(h, t.h), true) != nil {
@@ -1707,6 +1719,7 @@ func (r *Renderer) blurImage(img *scene.Image, bk scene.Backdrop) uintptr {
 			return 0
 		}
 	}
+	out.lastFrame, r.blurTmp[0].lastFrame, r.blurTmp[1].lastFrame = r.frame, r.frame, r.frame
 	ctx := r.ctx
 	// No texture drawn into may be bound for reading.
 	var none [5]uintptr
@@ -1777,6 +1790,7 @@ func (r *Renderer) fitBackdrop(b *gpu.Builder) error {
 	for _, bk := range b.Backdrops {
 		aw, ah = max(aw, bk.Area.Dx()), max(ah, bk.Area.Dy())
 	}
+	r.backNeed = image.Pt(max(r.backNeed.X, w, aw), max(r.backNeed.Y, h, ah))
 	// Somewhat larger, so that a pane growing does not make them again
 	// every frame.
 	if aw > r.grab.w || ah > r.grab.h {
@@ -1791,6 +1805,9 @@ func (r *Renderer) fitBackdrop(b *gpu.Builder) error {
 				return err
 			}
 		}
+	}
+	if len(b.Backdrops) > 0 {
+		r.grab.lastFrame, r.backdrop[0].lastFrame, r.backdrop[1].lastFrame = r.frame, r.frame, r.frame
 	}
 	return nil
 }
@@ -2231,6 +2248,59 @@ func (r *Renderer) TrimIdle() {
 		return
 	}
 	ctxCall(r.ctx, ctxFlush)
+}
+
+// trimEvery is how long the textures a window that keeps drawing no longer
+// uses, or uses less of, stay before trimDrawing lets them go.
+const trimEvery = 3 * time.Second
+
+// trimDrawing frees what no frame used since it last looked, trimEvery or
+// more ago: images' textures, canvases let go of, and the scratch targets
+// of backdrops and blurs, those much larger than frames needed since too.
+// A window that keeps drawing, as one whose progress moves every second
+// does, never comes to TrimIdle, and takes minutes to draw the frames sweep
+// counts: it would keep the covers and the window-sized targets of a page
+// shown once. They are made again when a frame next uses them.
+func (r *Renderer) trimDrawing() {
+	now := time.Now()
+	if now.Sub(r.trimAt) < trimEvery {
+		return
+	}
+	if r.pending || r.builtFrame <= r.trimFrame {
+		return // frames that change nothing do not tell what they use
+	}
+	since, back, blur := r.trimFrame, r.backNeed, r.blurNeed
+	r.trimAt, r.trimFrame, r.backNeed, r.blurNeed = now, r.frame, image.Point{}, image.Point{}
+	if since == 0 {
+		return
+	}
+	drop := func(t *texture, need image.Point) {
+		// Grown by a quarter when made: twice the area needed is too large.
+		if t.tex != 0 && (t.lastFrame <= since || t.w*t.h > 2*need.X*need.Y) {
+			freeTarget(t)
+		}
+	}
+	drop(&r.grab, back)
+	drop(&r.backdrop[0], back)
+	drop(&r.backdrop[1], back)
+	// Blurs kept from frame to frame run no pass: the targets of their
+	// passes go, and the blurs stay while frames show them.
+	drop(&r.blurTmp[0], blur)
+	drop(&r.blurTmp[1], blur)
+	n := len(r.blurred)
+	for n > 0 && r.blurred[n-1].lastFrame <= since {
+		n--
+		freeTarget(&r.blurred[n].texture)
+	}
+	clear(r.blurred[n:])
+	r.blurred = r.blurred[:n]
+	for id, t := range r.images {
+		if t.lastFrame <= since {
+			freeTexture(t)
+			delete(r.images, id)
+		}
+	}
+	r.sweep()
 }
 
 // freeTarget frees a texture and its views, and forgets its size, so that
