@@ -1385,6 +1385,11 @@ func (b *Builder) addMaskedEffect(s *scene.Scene, op *scene.Op, fx *scene.Effect
 		if !b.prepare(&in, op.Transform.Mul(g.Transform), cur) {
 			continue
 		}
+		// Its quad reaches a pixel past the glyph, as an effect's does,
+		// where the atlas holds other glyphs' pixels: shaders cut a glyph
+		// to its box, and sample no further, where it is transformed, so it
+		// always is, if by nothing.
+		in.Transform0[3] = 1
 		if first {
 			batch.ClipMask, first = b.preparedMask, false
 		}
