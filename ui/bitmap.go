@@ -214,13 +214,14 @@ func (b *Bitmap) ReleasePixels() {
 		b.remake = func() (*scene.Image, error) { return scene.NewImage(img), nil }
 		b.source = nil
 	}
-	b.release()
+	b.release(true)
 }
 
 // release drops the pixels of the picture and of the levels, which remake
-// makes again.
-func (b *Bitmap) release() {
-	b.released = true
+// makes again, on any goroutine if aside.
+func (b *Bitmap) release(aside bool) {
+	b.released, b.aside = true, aside
+	b.img.RestoreAside = aside
 	b.img.Restore = func() []byte {
 		s, err := b.remake()
 		if err != nil {
@@ -232,6 +233,7 @@ func (b *Bitmap) release() {
 	b.img.Pix = nil
 	for i, lvl := range b.levels {
 		lvl.Restore, lvl.Dropped = b.levelPix(i), func() { lvl.Pix = nil }
+		lvl.RestoreAside = aside
 		lvl.Pix = nil
 	}
 }
@@ -267,7 +269,7 @@ func (b *Bitmap) ReleasePixelsWith(restore func() (image.Image, error)) {
 		return fitRestored(scene.NewImage(img), w, h)
 	}
 	b.source = nil
-	b.release()
+	b.release(false)
 }
 
 var errNoRestore = errors.New("ui: ReleasePixelsWith's restore returned no image")
@@ -333,14 +335,7 @@ func (b *Bitmap) smaller(shrink float32) *scene.Image {
 			if img.W < 2 && img.H < 2 {
 				return img
 			}
-			lvl := halve(img)
-			if b.released {
-				lvl.Restore, lvl.Dropped = b.levelPix(i), func() { lvl.Pix = nil }
-				// The level was made of the larger one's pixels: released,
-				// they go again.
-				img.Pix = nil
-			}
-			b.levels = append(b.levels, lvl)
+			b.levels = append(b.levels, b.level(i, img))
 		case i >= b.fresh: // made from an earlier picture
 			if lvl := b.levels[i]; lvl.Pix == nil {
 				// Released before Update, with no pixels to redo in
@@ -354,6 +349,19 @@ func (b *Bitmap) smaller(shrink float32) *scene.Image {
 		img = b.levels[i]
 	}
 	return img
+}
+
+// level makes levels[i], half as large as img. A released bitmap's gets no
+// pixels: what draws it makes them (Restore), which a renderer does for
+// all the images of a frame at once.
+func (b *Bitmap) level(i int, img *scene.Image) *scene.Image {
+	if !b.released {
+		return halve(img)
+	}
+	lvl := scene.NewImageRGBA(max(1, (img.W+1)/2), max(1, (img.H+1)/2), nil)
+	lvl.Restore, lvl.Dropped = b.levelPix(i), func() { lvl.Pix = nil }
+	lvl.RestoreAside = b.aside
+	return lvl
 }
 
 // halve returns img half as large, each pixel the average of the 2×2 it

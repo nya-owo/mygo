@@ -1040,6 +1040,7 @@ func (e *engine) tick(now time.Time) {
 			// How far it flew, or the element it goes with did.
 			for _, k := range [2]*track{ms.k, leadK(ms)} {
 				if k != nil {
+					k.await(now, e.lateBy)
 					k.advance(now)
 				}
 			}
@@ -1054,6 +1055,7 @@ func (e *engine) tick(now time.Time) {
 			if prop != propPose && prop != propTransforms && prop != propOpacity && prop != propPosition && prop != propDrag {
 				shown = false
 			}
+			t.await(now, e.lateBy)
 			t.advance(now)
 			if (prop == propPosition || prop == propSize) && ms != nil && ms.landing() && t.near(0.25) {
 				// Flown, it arrives with its look, its box within a hair

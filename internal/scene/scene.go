@@ -8,6 +8,8 @@ package scene
 import (
 	"image"
 	"image/draw"
+	"runtime"
+	"sync"
 	"sync/atomic"
 )
 
@@ -553,6 +555,9 @@ type Image struct {
 	// nil for images that keep their pixels.
 	Restore func() []byte
 	Dropped func()
+	// RestoreAside tells that Restore may run on any goroutine, beside
+	// those of other images (RestoreAll).
+	RestoreAside bool
 	// GPU, for an image something draws on the GPU (native.Texture),
 	// gives GPU renderers a texture of their own showing its pixels with
 	// no copy, which they make again as Version changes. A renderer it
@@ -628,6 +633,23 @@ func (m *Image) Pixels() []byte {
 		m.Pix = m.Restore()
 	}
 	return m.Pix
+}
+
+// RestoreAll makes the pixels again of images (Pixels), each there once and
+// with RestoreAside, on as many goroutines as there are cores.
+func RestoreAll(images []*Image) {
+	var next atomic.Int32
+	work := func() {
+		for i := int(next.Add(1)) - 1; i < len(images); i = int(next.Add(1)) - 1 {
+			images[i].Pixels()
+		}
+	}
+	var wg sync.WaitGroup
+	for range min(len(images), runtime.GOMAXPROCS(0)) - 1 {
+		wg.Go(work)
+	}
+	work()
+	wg.Wait()
 }
 
 // Uploaded tells that a renderer uploaded the pixels, which an owner may

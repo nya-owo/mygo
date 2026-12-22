@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
 )
 
@@ -68,5 +69,40 @@ func TestOnHandledRepaintAfter(t *testing.T) {
 	}
 	if told != was {
 		t.Errorf("told %d times for a drawing painted again, want none", told-was)
+	}
+}
+
+// The pointer moving has OnHandled run once a frame at most, for what heard it
+// as a drag, and not at all for OnPointerMove: a mouse moves a thousand times
+// a second.
+func TestOnHandledMoves(t *testing.T) {
+	var told, moves, drags int
+	tt := NewTester(func() {
+		Current().OnHandled(func() { told++ })
+		Box().Style(style.Width(200), style.Height(100)).OnPointerMove(func(_, _ float32) { moves++ })
+		Box().Style(style.Width(200), style.Height(100)).OnPointer(func(PointerEvent) { drags++ })
+	}, 200, 200)
+	move := func(x, y float64) { tt.e.event(platform.SurfaceEvent{Kind: platform.PointerMove, X: x, Y: y}) }
+	was := told
+	for i := range 20 {
+		move(float64(10+i), 20)
+	}
+	tt.Frame()
+	if moves != 20 || told != was {
+		t.Errorf("%d moves heard, told %d times, want 20 and none", moves, told-was)
+	}
+	tt.e.event(platform.SurfaceEvent{Kind: platform.PointerDown, X: 10, Y: 120, Clicks: 1})
+	tt.Frame()
+	was = told
+	for i := range 20 {
+		move(float64(20+i), 130)
+	}
+	if told != was {
+		t.Errorf("told %d times before the frame", told-was)
+	}
+	tt.Frame()
+	tt.Frame()
+	if drags < 20 || told != was+1 {
+		t.Errorf("%d drags heard, told %d times, want 20 and once", drags, told-was)
 	}
 }

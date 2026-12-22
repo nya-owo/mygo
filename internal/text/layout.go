@@ -590,6 +590,7 @@ type System struct {
 	made, gen uint64
 
 	glyphs map[glyphKey]*atlasEntry
+	later  laterGlyphs
 	places map[placeKey]placement
 	// glyphFast is a lazily allocated direct-mapped L1 cache in front of
 	// glyphs, and lastPlace caches the most recent placement lookup.

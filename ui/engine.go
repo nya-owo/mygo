@@ -406,6 +406,14 @@ type engine struct {
 	hasExit bool
 	// wheels are the notches of a mouse wheel on their way (wheel.go).
 	wheels []wheelGlide
+	// lateBy is the display's refresh period in a frame that came more than
+	// lateFrame after the last, for the motions that just started to wait
+	// for it (track.await), else 0. onScreen says that frames come as a window
+	// shows them, not as a Tester or Recorder asks for them.
+	lateBy    time.Duration
+	onScreen  bool
+	refresh   time.Duration
+	refreshAt time.Time
 	// ahead says the frame asked for the next already (frameAhead).
 	ahead bool
 	// rtl lays the window out right to left; dirs counts the elements
@@ -650,6 +658,7 @@ type engine struct {
 	// counts.
 	onHandled    func()
 	handled      uint64
+	heardMove    bool // onHandled runs as the next frame starts (tellInFrame)
 	focusMoved   []func(from, to nodeID)
 	beforeLayout []func()
 	groupKeys    func(k KeyEvent) bool
@@ -1023,6 +1032,14 @@ func (e *engine) dirty() bool {
 	return e.n(e.root).dirty&workBits != 0 || len(e.tightDirty) > 0 || e.width != e.laidW || e.height != e.laidH || e.layersDirty()
 }
 
+// lateFrame is how long after the last a frame comes that motions just
+// started may wait for (lateBy), and refreshFor how long the display's
+// refresh rate, which takes asking the system, is kept.
+const (
+	lateFrame  = 10 * time.Millisecond
+	refreshFor = 2 * time.Second
+)
+
 // frame lays out and paints what changed, and presents it.
 func (e *engine) frame(now time.Time) {
 	e.asked = false
@@ -1031,6 +1048,13 @@ func (e *engine) frame(now time.Time) {
 	}
 	defer e.ctx.enter()()
 	e.fstats.begin(e)
+	e.lateBy = 0
+	if e.onScreen && now.Sub(e.now) > lateFrame {
+		if e.refresh == 0 || now.Sub(e.refreshAt) > refreshFor {
+			e.refresh, e.refreshAt = e.frameInterval(), now
+		}
+		e.lateBy = e.refresh
+	}
 	e.now = now
 	if e.styles.due() {
 		e.sweepStyles()
@@ -1051,6 +1075,12 @@ func (e *engine) frame(now time.Time) {
 			e.wake()
 		}
 	}()
+	if e.heardMove {
+		e.heardMove = false
+		if e.onHandled != nil {
+			e.handle(e.onHandled)
+		}
+	}
 	if e.focusLost {
 		e.focusGone()
 	}
@@ -1512,14 +1542,27 @@ func (e *engine) handle(fn func()) {
 // ran, as a handler, once for all that an event or the timers due ran: after
 // an input event any handler heard, and after the functions of After and
 // Post. It is for an app whose state is plain Go fields its handlers change,
-// to have the bindings that show it read it again. Frames (OnFrame, an
-// Animated, RepaintAfter) do not run it. nil takes it away.
+// to have the bindings that show it read it again. What the pointer moving or
+// the wheel had run, as a drag, has it run once as the next frame starts,
+// however many moves came since the last. Frames (OnFrame, an Animated,
+// RepaintAfter) do not run it, nor does OnPointerMove, which would each time
+// the pointer moves: a signal says what that changes. nil takes it away.
 func (c *Context) OnHandled(fn func()) { c.e.onHandled = fn }
 
 // tellHandled runs onHandled if handlers ran since they were n.
 func (e *engine) tellHandled(n uint64) {
 	if e.onHandled != nil && e.handled != n && !e.closed {
+		e.heardMove = false
 		e.handle(e.onHandled)
+	}
+}
+
+// tellInFrame has onHandled run as the next frame starts, if handlers ran
+// since they were n.
+func (e *engine) tellInFrame(n uint64) {
+	if e.onHandled != nil && e.handled != n && !e.closed {
+		e.heardMove = true
+		e.wake()
 	}
 }
 

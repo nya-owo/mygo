@@ -303,6 +303,9 @@ type track struct {
 	// display link wakes from idle or page setup delays Frame 1.
 	latch    bool
 	maxFirst time.Duration
+	// young counts the frames left in which the track, just started, waits
+	// for a frame that came late (await).
+	young uint8
 	// The spring's mass, stiffness and damping, and its precision.
 	m, k, c, eps float64
 	// The curve's, which went from from at start.
@@ -397,6 +400,9 @@ func (t *track) retarget(to [maxChannels]float64, a Animation) {
 		return
 	}
 	t.moving = true
+	if t.young == 0 {
+		t.young = youngFrames
+	}
 	if a.Duration > 0 {
 		t.curve, t.from, t.start, t.duration, t.ease = true, t.value, t.at, a.Duration, a.Ease
 		if t.ease == nil {
@@ -408,6 +414,39 @@ func (t *track) retarget(to [maxChannels]float64, a Animation) {
 	t.m, t.k, t.c, t.eps = a.Spring.physics()
 }
 
+// delay has the values go on from where they are d later.
+func (t *track) delay(d time.Duration) {
+	t.at = t.at.Add(d)
+	if t.curve {
+		t.start = t.start.Add(d)
+	}
+	if t.pending {
+		t.pendingAt = t.pendingAt.Add(d)
+	}
+}
+
+// youngFrames is how many frames a motion waits for as it starts.
+const youngFrames = 8
+
+// await has a motion that just started go one refresh, frame, on in a frame
+// that came late, rather than by all the time that passed: what starts it,
+// as a page opening, is laid out, drawn and uploaded for the first time in
+// its first frames, which take several refreshes, and the start of the
+// motion, its fastest part, would never show. A frame that came one refresh
+// late still catches up.
+func (t *track) await(now time.Time, frame time.Duration) {
+	if t.young == 0 {
+		return
+	}
+	t.young--
+	if frame <= 0 || !t.moving && !t.pending {
+		return
+	}
+	if d := now.Sub(t.at); d > 2*frame {
+		t.delay(d - frame)
+	}
+}
+
 // advance moves the values to now, heading for a pending target when its
 // delay is over on the way.
 func (t *track) advance(now time.Time) {
@@ -415,13 +454,7 @@ func (t *track) advance(now time.Time) {
 		t.latch = false
 		if t.maxFirst > 0 {
 			if excess := now.Sub(t.at) - t.maxFirst; excess > 0 {
-				t.at = t.at.Add(excess)
-				if t.curve {
-					t.start = t.start.Add(excess)
-				}
-				if t.pending {
-					t.pendingAt = t.pendingAt.Add(excess)
-				}
+				t.delay(excess)
 			}
 		}
 	}

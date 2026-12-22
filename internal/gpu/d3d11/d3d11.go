@@ -13,10 +13,12 @@ package d3d11
 //go:generate go run gen.go
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"image"
 	"os"
+	"slices"
 	"syscall"
 	"time"
 	"unsafe"
@@ -429,8 +431,13 @@ type Renderer struct {
 	builtFrame         uint64
 	backNeed, blurNeed image.Point
 	// idle tells that TrimIdle gave back what frames took, since the
-	// last frame drawn (sharedDevice.idle).
-	idle bool
+	// last frame drawn (sharedDevice.idle), and idleAll that TrimHidden
+	// did.
+	idle, idleAll bool
+	// spare and restoring are what trimImages and restoreImages gather,
+	// kept from one time to the next.
+	spare     []spareImage
+	restoring []*scene.Image
 	// canvases are the textures canvases are drawn into, and drawing the
 	// render target drawn into now: the back buffer's, or a canvas's.
 	canvases map[uint64]*canvasTexture
@@ -985,6 +992,48 @@ func (r *Renderer) syncAtlas(t *texture, a *scene.Atlas, format uint32) error {
 	return nil
 }
 
+// restoreImages makes the pixels again of the images s and its canvases
+// draw whose texture is gone and whose owner dropped them, on as many
+// cores as there are, before the frame uploads them one by one: a page
+// back in view decodes a few dozen pictures.
+func (r *Renderer) restoreImages(s *scene.Scene) {
+	r.restoring = r.restoring[:0]
+	r.toRestore(s)
+	if len(r.restoring) > 0 {
+		scene.RestoreAll(r.restoring)
+		clear(r.restoring)
+	}
+}
+
+func (r *Renderer) toRestore(s *scene.Scene) {
+	area := scene.Rect{W: float32(s.Width), H: float32(s.Height)}
+	for i := range s.Ops {
+		op := &s.Ops[i]
+		img := op.Image
+		if img == nil {
+			continue
+		}
+		if img.Scene != nil {
+			if t := r.canvases[img.ID()]; t == nil || t.tex == 0 || t.ver != img.Version() {
+				r.toRestore(img.Scene)
+			}
+			continue
+		}
+		if img.Pix != nil || !img.RestoreAside || img.Surface != nil {
+			continue
+		}
+		if t := r.images[img.ID()]; t != nil && t.ver == img.Version() {
+			continue
+		}
+		if op.Transform == (scene.Affine{}) && op.Rect.Intersect(area).Empty() {
+			continue // out of the frame, which may never draw it
+		}
+		if !slices.Contains(r.restoring, img) {
+			r.restoring = append(r.restoring, img)
+		}
+	}
+}
+
 // imageView returns the texture view of an image, uploading it when new or
 // changed.
 func (r *Renderer) imageView(img *scene.Image) uintptr {
@@ -1153,7 +1202,7 @@ func (r *Renderer) draw(s *scene.Scene) error {
 func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
 	defer r.releaseShared()
 	if r.idle {
-		r.idle = false
+		r.idle, r.idleAll = false, false
 		r.dev.busy()
 	}
 	r.frame++
@@ -1184,6 +1233,7 @@ func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
 		return false, err
 	}
 	r.atlases = [2]*scene.Atlas{s.MaskAtlas, s.ColorAtlas}
+	r.restoreImages(s)
 	if err := r.drawCanvases(s); err != nil {
 		return false, err
 	}
@@ -2251,20 +2301,35 @@ const sweepEvery = 120
 
 // TrimIdle gives back what drawing frames took, once the window drew
 // nothing for a while (ui's idle pass, as Metal's and Vulkan's renderers
-// trim themselves): the textures of images, canvases, glyph atlases and
-// blurs, the instance buffer, and what the frame builder and the damage
-// tracking keep, as large as the largest frame drawn. The next frame makes
-// what it draws with again, and draws whole. Once every window on the
-// device is idle, the driver frees what it keeps for drawing too
-// (IDXGIDevice3::Trim). It runs on the main thread, like Render and
-// Release.
-func (r *Renderer) TrimIdle() {
-	if r.dev == nil || r.idle {
+// trim themselves): the textures of canvases and blurs, the instance
+// buffer, and what the frame builder and the damage tracking keep, as
+// large as the largest frame drawn. The next frame makes what it draws
+// with again, and draws whole. The textures of images stay, up to
+// keptImages, and those of the glyph atlases: the next frame is often the
+// first of an animation, which decoding a page's pictures anew would hold
+// for a dozen refreshes and more. Once every window on the device is idle,
+// the driver frees what it keeps for drawing too (IDXGIDevice3::Trim). It
+// runs on the main thread, like Render and Release.
+func (r *Renderer) TrimIdle() { r.trimIdle(false) }
+
+// TrimHidden is TrimIdle once the window was out of sight for long: the
+// textures of images and of the glyph atlases go too.
+func (r *Renderer) TrimHidden() { r.trimIdle(true) }
+
+func (r *Renderer) trimIdle(all bool) {
+	if r.dev == nil || r.idle && (!all || r.idleAll) {
 		return
 	}
-	for id, t := range r.images {
-		freeTexture(t)
-		delete(r.images, id)
+	r.idleAll = all
+	if all {
+		for id, t := range r.images {
+			freeTexture(t)
+			delete(r.images, id)
+		}
+		freeTarget(&r.mask)
+		freeTarget(&r.color)
+	} else {
+		r.trimImages(r.frame)
 	}
 	for id, t := range r.canvases {
 		freeCanvas(t)
@@ -2274,7 +2339,7 @@ func (r *Renderer) TrimIdle() {
 		freeTarget(&r.blurred[i].texture)
 	}
 	r.blurred, r.used = nil, 0
-	for _, t := range []*texture{&r.mask, &r.color, &r.grab, &r.backdrop[0], &r.backdrop[1], &r.blurTmp[0], &r.blurTmp[1]} {
+	for _, t := range []*texture{&r.grab, &r.backdrop[0], &r.backdrop[1], &r.blurTmp[0], &r.blurTmp[1]} {
 		freeTarget(t)
 	}
 	free(&r.instBuf)
@@ -2283,8 +2348,9 @@ func (r *Renderer) TrimIdle() {
 	r.b.Classes = true // Release empties the builder
 	r.diff.Release()
 	r.held = false
+	was := r.idle
 	r.idle = true
-	if r.dev.idled() {
+	if !was && r.dev.idled() {
 		// Direct3D frees objects once the context lets go of them, which
 		// an idle window would not have it do: ClearState unbinds them,
 		// which each frame binds again, and Flush submits their release.
@@ -2296,17 +2362,59 @@ func (r *Renderer) TrimIdle() {
 	ctxCall(r.ctx, ctxFlush)
 }
 
+// keptImages is how many bytes the textures of images that no frame draws
+// for now may take before trimImages lets the oldest go. Tests change it.
+var keptImages = 64 << 20
+
+// trimImages frees the textures of images collected since, and of those no
+// frame drew after frame since, the longest ago first, while they take
+// more than keptImages. A page another covers, or left for a moment, shows
+// again with the textures it has: making them again takes its images'
+// pixels, which their owner often dropped, for the picture to be decoded
+// anew (scene.Image.Restore).
+func (r *Renderer) trimImages(since uint64) {
+	r.spare = r.spare[:0]
+	size := 0
+	for id, t := range r.images {
+		switch {
+		case t.collected():
+			freeTexture(t)
+			delete(r.images, id)
+		case t.lastFrame <= since:
+			r.spare = append(r.spare, spareImage{id, t.lastFrame})
+			size += 4 * t.w * t.h
+		}
+	}
+	if size <= keptImages {
+		return
+	}
+	slices.SortFunc(r.spare, func(a, b spareImage) int { return cmp.Compare(a.lastFrame, b.lastFrame) })
+	for _, s := range r.spare {
+		if size <= keptImages {
+			break
+		}
+		t := r.images[s.id]
+		size -= 4 * t.w * t.h
+		freeTexture(t)
+		delete(r.images, s.id)
+	}
+}
+
+// spareImage is an image no frame draws for now (trimImages).
+type spareImage struct{ id, lastFrame uint64 }
+
 // trimEvery is how long the textures a window that keeps drawing no longer
 // uses, or uses less of, stay before trimDrawing lets them go.
 const trimEvery = 3 * time.Second
 
 // trimDrawing frees what no frame used since it last looked, trimEvery or
-// more ago: images' textures, canvases let go of, and the scratch targets
-// of backdrops and blurs, those much larger than frames needed since too.
+// more ago: canvases let go of, and the scratch targets of backdrops and
+// blurs, those much larger than frames needed since too, and the textures
+// of images beyond keptImages.
 // A window that keeps drawing, as one whose progress moves every second
 // does, never comes to TrimIdle, and takes minutes to draw the frames sweep
-// counts: it would keep the covers and the window-sized targets of a page
-// shown once. They are made again when a frame next uses them.
+// counts: it would keep the window-sized targets of a page shown once.
+// They are made again when a frame next uses them.
 func (r *Renderer) trimDrawing() {
 	now := time.Now()
 	if now.Sub(r.trimAt) < trimEvery {
@@ -2340,12 +2448,7 @@ func (r *Renderer) trimDrawing() {
 	}
 	clear(r.blurred[n:])
 	r.blurred = r.blurred[:n]
-	for id, t := range r.images {
-		if t.lastFrame <= since {
-			freeTexture(t)
-			delete(r.images, id)
-		}
-	}
+	r.trimImages(since)
 	r.sweep()
 }
 
@@ -2365,12 +2468,13 @@ func (t *texture) collected() bool {
 	return t.chroma == nil && t.source.Value() == nil
 }
 
-// sweep frees the textures of images no frame drew for a while or
-// collected since, and those of canvases gone, or transient and not drawn
-// this frame.
+// sweep frees the textures of images collected since, those of frames of
+// video no frame drew for a while, and those of canvases gone, or
+// transient and not drawn this frame. trimDrawing sees to the images no
+// longer drawn.
 func (r *Renderer) sweep() {
 	for id, t := range r.images {
-		if r.frame-t.lastFrame > 240 || t.collected() {
+		if t.chroma != nil && r.frame-t.lastFrame > 240 || t.collected() {
 			freeTexture(t)
 			delete(r.images, id)
 		}

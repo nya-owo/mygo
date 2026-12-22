@@ -315,7 +315,8 @@ func setNowPlaying(b *Backend, info *platform.NowPlayingInfo) {
 	comCall(c, smtcPutIsNextEnabled, boolArg(info.Commands&platform.MediaNext != 0))
 	comCall(c, smtcPutIsPreviousEnabled, boolArg(info.Commands&platform.MediaPrevious != 0))
 	if updater != 0 && !smtc.shown.same(info) {
-		smtc.shown = &displayed{info.Title, info.Artist, info.Album, slices.Clone(info.Artwork)}
+		// NowPlaying keeps the artwork, a copy of the app's, as it is.
+		smtc.shown = &displayed{info.Title, info.Artist, info.Album, info.Artwork}
 		comCall(updater, updaterPutType, mediaPlaybackTypeMusic)
 		var music uintptr
 		if !failed(comCall(updater, updaterGetMusicProperties, uintptr(unsafe.Pointer(&music)))) && music != 0 {
