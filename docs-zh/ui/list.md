@@ -28,6 +28,7 @@ ui.List(files, func(f File) int { return f.ID }, func(f File, r ui.ListRow) {
 
 - `RowHeight(h)` 让每行的高度固定为 `h` DIP，跳过测量，是数百万行列表最省的选择。
 - `EstimatedRowHeight(h)` 在测量到一些行之前，提示未测量的可变高度行的高度。
+- `AssumedRowHeight(h)` 始终把未测量的行按 `h` 计高，不管已测量的行有多高。
 - `Overscan(n)` 设置视图两端之外保留构建的行数（默认为 `2`）。
 - `MadeWhileShown(fn)` 让 `fn` 返回 true 的项的行只在列表外的滚动容器和裁剪区域显示它们、或离显示部分不到一屏时才构建：用于在整页滚动的页面中、和行一样高的列表里构建代价高的行，如与文本一样高的富文本编辑器中的块。不在视图中时，这样的行保持上次构建时的高度（或已构建的同类行的高度）。
 - `RowStyle(attrs...)` 把属性合并到列表的默认行样式之上。在列表显示之前设置它；选中的行会在其上再合并选择样式。

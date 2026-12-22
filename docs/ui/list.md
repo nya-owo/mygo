@@ -45,6 +45,7 @@ it would expand to all its rows up to 4,096.
   measurement — the cheapest option for lists of millions of rows.
 - `EstimatedRowHeight(h)` hints the height of unmeasured variable-height rows
   until some are measured.
+- `AssumedRowHeight(h)` counts the rows not measured as `h` high, however high the measured ones are
 - `Overscan(n)` sets how many rows to keep built beyond each edge of the view
   (`2` by default).
 - `MadeWhileShown(fn)` builds the rows of the items for which `fn` reports
