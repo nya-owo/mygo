@@ -218,6 +218,11 @@ with the configured tag prefix, skipping drafts and prereleases. This
 keeps delta updates and their history when platforms are published
 separately. Installed apps still check the configured update feed.
 
+`MYGO_UPDATER_DELTA_FEEDS` names the manifests to read instead, apart by
+spaces, with `{target}` for the target: first that of the channel built,
+such as the prereleases', and then those of other channels, whose newest
+version gets a delta too, for the users who change channels.
+
 An app whose version has a delta downloads it, checks its signature and
 makes the new version from itself next to it, checking that every file has
 the size and SHA-256 that the delta gives, so that the result is exactly

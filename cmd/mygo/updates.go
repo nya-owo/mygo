@@ -434,6 +434,36 @@ func writeSigned(path string, keys *signingKeys, file update.File, write func(io
 	return info.Size(), update.Sign(keys.ed25519, digest), update.SignFile(keys.ed25519, file, digest), sigs, nil
 }
 
+// publishedForDeltas returns the published manifests of target to make deltas
+// from: the app's feed's, or, for an app of several channels, those of the
+// feeds that MYGO_UPDATER_DELTA_FEEDS lists, apart by spaces, with {target}
+// for the target. The first is the channel's being built, whose previous
+// versions get deltas too and which the next build goes on from; the others
+// have only their newest version, as the release whose prereleases are built.
+func publishedForDeltas(c *Config, target string) []*update.Manifest {
+	fetch := func(from string, get func() (*update.Manifest, error)) *update.Manifest {
+		m, err := get()
+		if err == nil {
+			return m
+		}
+		if errors.Is(err, errNotPublished) {
+			logf("No delta updates for %s%s: no version is published yet", target, from)
+		} else {
+			warnf("No delta updates for %s%s: %v", target, from, err)
+		}
+		return &update.Manifest{}
+	}
+	feeds := strings.Fields(strings.ReplaceAll(os.Getenv("MYGO_UPDATER_DELTA_FEEDS"), "{target}", target))
+	if len(feeds) == 0 {
+		return []*update.Manifest{fetch("", func() (*update.Manifest, error) { return fetchDeltaManifest(c, target) })}
+	}
+	var all []*update.Manifest
+	for _, feed := range feeds {
+		all = append(all, fetch(" from "+feed, func() (*update.Manifest, error) { return fetchManifest(feed) }))
+	}
+	return all
+}
+
 // writeDeltas makes delta updates to the app of target in stage from the
 // n versions before it, as Sparkle does: the version of the published
 // manifest of target and those it lists as previous, whose archives it
@@ -441,34 +471,30 @@ func writeSigned(path string, keys *signingKeys, file update.File, write func(io
 // deltas from, and returns the files written. Deltas only save downloads,
 // so a version without one is skipped with a message.
 func writeDeltas(c *Config, key *signingKeys, stage, target string, entries []string, m *update.Manifest, n int) ([]string, error) {
-	published, err := fetchDeltaManifest(c, target)
-	if err != nil {
-		if errors.Is(err, errNotPublished) {
-			logf("No delta updates for %s: no version is published yet", target)
-		} else {
-			warnf("No delta updates for %s: %v", target, err)
-		}
-		return nil, nil
-	}
 	var bases []update.Archive
-	for _, a := range append([]update.Archive{{Version: published.Version, URL: published.URL, Size: published.Size, Signature: published.Signature, Signature2: published.Signature2}}, published.Previous...) {
-		if versionBad(a.Version) {
-			// The manifest is not signed (only its archives are, and
-			// a replayed archive verifies): a version that is not a
-			// version never names a delta file.
-			warnf("Skipping the delta base %q for %s: not a version", a.Version, target)
+	channels := publishedForDeltas(c, target)
+	published := channels[0]
+	if published.Version != "" {
+		bases = deltaBases(c, target, append([]update.Archive{newestArchive(published)}, published.Previous...))
+	}
+	bases = bases[:min(len(bases), n)]
+	m.Previous = slices.Clone(bases[:min(len(bases), n-1)])
+	for _, other := range channels[1:] {
+		if other.Version == "" {
 			continue
 		}
-		if update.Compare(a.Version, c.Version) < 0 && !slices.ContainsFunc(bases, func(b update.Archive) bool { return b.Version == a.Version }) {
-			bases = append(bases, a)
+		for _, a := range deltaBases(c, target, []update.Archive{newestArchive(other)}) {
+			if !slices.ContainsFunc(bases, func(b update.Archive) bool { return b.Version == a.Version }) {
+				bases = append(bases, a)
+			}
 		}
 	}
 	if len(bases) == 0 {
-		logf("No delta updates for %s: the published version is %q", target, published.Version)
+		if published.Version != "" {
+			logf("No delta updates for %s: the published version is %q", target, published.Version)
+		}
 		return nil, nil
 	}
-	bases = bases[:min(len(bases), n)]
-	m.Previous = bases[:min(len(bases), n-1)]
 
 	// The work sits in the stage, not the system temp directory: the archives
 	// it unpacks hold the app of an earlier version, whose executable an
@@ -509,6 +535,30 @@ func writeDeltas(c *Config, key *signingKeys, stage, target string, entries []st
 		logf("Made the delta update from %s for %s: %s, instead of %s", base.Version, target, formatSize(d.Size), formatSize(m.Size))
 	}
 	return files, nil
+}
+
+// newestArchive is the archive of the version that m offers.
+func newestArchive(m *update.Manifest) update.Archive {
+	return update.Archive{Version: m.Version, URL: m.URL, Size: m.Size, Signature: m.Signature, Signature2: m.Signature2}
+}
+
+// deltaBases returns those of archives that c's version gets a delta from:
+// each version before it, once.
+func deltaBases(c *Config, target string, archives []update.Archive) []update.Archive {
+	var bases []update.Archive
+	for _, a := range archives {
+		if versionBad(a.Version) {
+			// The manifest is not signed (only its archives are, and
+			// a replayed archive verifies): a version that is not a
+			// version never names a delta file.
+			warnf("Skipping the delta base %q for %s: not a version", a.Version, target)
+			continue
+		}
+		if update.Compare(a.Version, c.Version) < 0 && !slices.ContainsFunc(bases, func(b update.Archive) bool { return b.Version == a.Version }) {
+			bases = append(bases, a)
+		}
+	}
+	return bases
 }
 
 // deltaPath joins name into stage, reporting false when the joined

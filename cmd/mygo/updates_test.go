@@ -829,6 +829,18 @@ func TestWriteDeltas(t *testing.T) {
 	if deltas, previous := versions(m); !slices.Equal(deltas, []string{"1.1.0"}) || previous != nil {
 		t.Errorf("1 delta: from %v, previous %v", deltas, previous)
 	}
+	// Another channel's newest version gets one too, whose versions before
+	// don't, and isn't gone on from; one that isn't there is passed over.
+	release := update.Manifest{Version: "1.0.0", URL: published.Previous[0].URL, Size: published.Previous[0].Size, Signature: published.Previous[0].Signature,
+		Previous: []update.Archive{{Version: "0.8.0", URL: "x", Size: 1, Signature: "x"}}}
+	data, _ = json.Marshal(release)
+	os.WriteFile(filepath.Join(serve, "release-linux-amd64.json"), data, 0o644)
+	t.Setenv("MYGO_UPDATER_DELTA_FEEDS", srv.URL+"/update-{target}.json "+srv.URL+"/none-{target}.json "+srv.URL+"/release-{target}.json")
+	m, _ = build(1)
+	if deltas, previous := versions(m); !slices.Equal(deltas, []string{"1.1.0", "1.0.0"}) || previous != nil {
+		t.Errorf("two channels: from %v, previous %v", deltas, previous)
+	}
+	t.Setenv("MYGO_UPDATER_DELTA_FEEDS", "")
 	if m, requests := build(0); m.Deltas != nil || m.Previous != nil || requests != nil {
 		t.Errorf("no deltas: %+v, requested %v", m, requests)
 	}
