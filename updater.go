@@ -174,6 +174,9 @@ type Update struct {
 	Notes   string
 	// Date is when the update was built.
 	Date time.Time
+	// Older reports that Version comes before the running one: only
+	// CheckAny finds such an update.
+	Older bool
 
 	manifest update.Manifest
 	key      string
@@ -207,6 +210,18 @@ func (u *UpdaterModule) Enabled() bool {
 // newer than the running one and returns it, or nil when the app is up to
 // date.
 func (u *UpdaterModule) Check(ctx context.Context) (*Update, error) {
+	return u.check(ctx, false)
+}
+
+// CheckAny is Check that also returns a version older than the running
+// one, its Older set, and nil only when it is the one running: for the
+// users who leave the prereleases and go back to the release. The app
+// asks them first.
+func (u *UpdaterModule) CheckAny(ctx context.Context) (*Update, error) {
+	return u.check(ctx, true)
+}
+
+func (u *UpdaterModule) check(ctx context.Context, older bool) (*Update, error) {
 	if !u.Enabled() {
 		return nil, ErrUpdatesDisabled
 	}
@@ -214,8 +229,8 @@ func (u *UpdaterModule) Check(ctx context.Context) (*Update, error) {
 	if s := updateSource.Load(); s != nil {
 		src = *s
 	}
-	up, err := checkUpdate(ctx, src, packageUpdateKey, App.Version(), prereleases.Load())
-	if up != nil && skipsUpdate(up.Version) {
+	up, err := findUpdate(ctx, src, packageUpdateKey, App.Version(), prereleases.Load(), older)
+	if up != nil && !up.Older && skipsUpdate(up.Version) {
 		return nil, nil // it was put back after its first start failed
 	}
 	return up, err
@@ -271,6 +286,12 @@ func (f feedSource) Open(ctx context.Context, url string) (io.ReadCloser, error)
 }
 
 func checkUpdate(ctx context.Context, src UpdateSource, key, current string, pre bool) (*Update, error) {
+	return findUpdate(ctx, src, key, current, pre, false)
+}
+
+// findUpdate returns the version that src offers when it is newer than
+// current, or, with older, another than it.
+func findUpdate(ctx context.Context, src UpdateSource, key, current string, pre, older bool) (*Update, error) {
 	body, err := src.Manifest(ctx, pre)
 	if err != nil {
 		return nil, fmt.Errorf("mygo: checking for updates: %w", err)
@@ -283,7 +304,8 @@ func checkUpdate(ctx context.Context, src UpdateSource, key, current string, pre
 	if m.Version == "" || m.URL == "" {
 		return nil, errors.New("mygo: checking for updates: incomplete manifest")
 	}
-	if CompareUpdateVersions(m.Version, current) <= 0 {
+	newer := CompareUpdateVersions(m.Version, current)
+	if newer == 0 || newer < 0 && !older {
 		// Nothing newer, as the feed still has the release of an earlier
 		// MyGo, signed without signature2, which offers nothing to check.
 		return nil, nil
@@ -297,7 +319,7 @@ func checkUpdate(ctx context.Context, src UpdateSource, key, current string, pre
 	}
 	notes := m.NotesSince(current)
 	m.Changelog = nil // The installer only needs the archive and delta metadata.
-	up := &Update{Version: m.Version, Notes: notes, manifest: m, key: key, current: current, source: src}
+	up := &Update{Version: m.Version, Notes: notes, Older: newer < 0, manifest: m, key: key, current: current, source: src}
 	up.Date, _ = time.Parse(time.RFC3339, m.Date)
 	return up, nil
 }
