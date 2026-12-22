@@ -436,6 +436,7 @@ func (e *engine) event(ev platform.SurfaceEvent) bool {
 	}()
 	defer e.ctx.enter()()
 	defer e.focusInput()
+	defer e.tellHandled(e.handled)
 	if e.zoomed() {
 		e.fromWindow(&ev)
 	}
