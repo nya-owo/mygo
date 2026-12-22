@@ -570,6 +570,8 @@ type System struct {
 	closeNow func()
 	// fonts caches the font of each style.
 	fonts map[Style]*Font
+	// scripted are the families DefineFamily defined.
+	scripted map[string]ScriptFamilies
 	// watchers hear of the fonts that loaded in the background, in
 	// browsers (WatchFonts).
 	watchers map[*func()]func()
@@ -1312,7 +1314,7 @@ func (s *System) MeasureHeight(l *Layout, p Params) (float32, bool) {
 		s.useLayout(c)
 		return c.layout.Height, true
 	}
-	if l.gen != uint32(s.gen) || l.Params.Text != p.Text || len(l.Runes) == 0 {
+	if l.gen != uint32(s.gen) || l.Params.Text != p.Text || len(l.Runes) == 0 || s.isScripted(p.Style.Family) {
 		return 0, false
 	}
 	hm, ok := s.engine().(heightMeasurer)
@@ -1711,6 +1713,7 @@ func (s *System) Metrics(style Style) (ascent, descent, lineHeight float32) {
 
 // font returns the font of a style.
 func (s *System) font(style Style) *Font {
+	style.Family = s.baseFamily(style.Family)
 	key := Style{Family: style.Family, Size: style.FontSize(), Weight: style.weight(), Italic: style.Italic}
 	if f, ok := s.fonts[key]; ok {
 		return f
@@ -1762,6 +1765,7 @@ func (s *System) populateLayout(l *Layout, p Params, runes []rune, glyphBuf *[]G
 	s.engine().resetScratch()
 	m := metricsOf(s.font(p.Style), p.Style)
 	spans := DecodeSpans(p.Spans)
+	p.Style, spans = s.splitScripts(runes, p.Style, spans)
 	// The layout keeps its parameters as they came; the engine shapes in
 	// the system's language where they name none.
 	if p.Style.Lang == "" {
