@@ -78,3 +78,60 @@ func TestRoundedCardClipsTransformedContentWithoutMask(t *testing.T) {
 		}
 	}
 }
+
+// A sheet turning in perspective cuts what fills it in the shader, without
+// a mask, to the pixels of the CPU renderer.
+func TestTurningSheetClipsWithoutMask(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	hwnd, err := newHiddenWindow(240, 160)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer destroyWindow(hwnd)
+	r, err := New(hwnd)
+	if err != nil {
+		t.Skip("Direct3D 11 unavailable:", err)
+	}
+	defer r.Release()
+	white := scene.Color{R: 255, G: 255, B: 255, A: 255}
+	for _, turn := range []scene.Affine{
+		scene.Projective(0.98, 0, -0.05, 0.93, 4, 3, 0, -4e-4),
+		scene.Projective(0.95, 0.02, 0.03, 0.97, 4, 3, 3e-4, 5e-4),
+		scene.Translation(20, 8).Mul(scene.Rotation(7)).Mul(scene.Scaling(0.8, 0.8)),
+	} {
+		sheet := scene.Rect{X: 13, Y: 11, W: 200, H: 120}
+		s := &scene.Scene{Width: 240, Height: 160, Clear: scene.Color{A: 255}, Ops: []scene.Op{
+			{Kind: scene.OpPushClip, Rect: sheet, Radii: [4]float32{24, 24, 24, 24}, Transform: turn},
+			{Kind: scene.OpFill, Rect: scene.Rect{W: 240, H: 160}, Color: white, Transform: turn},
+			{Kind: scene.OpFill, Rect: scene.Rect{X: 60, Y: 50, W: 60, H: 40}, Color: scene.Color{A: 255}, Transform: turn},
+			{Kind: scene.OpFill, Rect: scene.Rect{X: 180, Y: 80, W: 90, H: 90}, Color: scene.Color{R: 128, G: 128, B: 128, A: 255}, Transform: turn.Mul(scene.Scaling(0.9, 0.9))},
+			{Kind: scene.OpPopClip},
+		}}
+		if err := r.draw(s); err != nil {
+			t.Fatal(err)
+		}
+		if len(r.images) != 0 {
+			t.Fatalf("%+v: the sheet uploaded %d mask textures", turn, len(r.images))
+		}
+		pix, stride, err := r.read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ref := raster.NewImage(s.Width, s.Height)
+		raster.Render(ref, s)
+		most := 0
+		for y := range s.Height {
+			for x := range s.Width {
+				d := int(pix[y*stride+4*x]) - int(ref.Pix[y*ref.Stride+4*x])
+				most = max(most, d, -d)
+			}
+		}
+		if most > 20 {
+			t.Errorf("%+v: a pixel is %d off the CPU renderer's", turn, most)
+		}
+		if err := r.present(0); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

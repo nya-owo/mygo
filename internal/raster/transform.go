@@ -453,6 +453,9 @@ func (r *renderer) transformedGlyphs(op *scene.Op) {
 		pt = &p
 	}
 	for _, g := range r.s.Glyphs[op.Start:op.End] {
+		if g.UW == 0 || g.VH == 0 {
+			continue // a space
+		}
 		m := op.Transform.Mul(g.Transform)
 		inv, ok := m.Inverse()
 		if !ok {

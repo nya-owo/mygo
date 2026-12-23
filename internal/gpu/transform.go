@@ -54,6 +54,9 @@ func (b *Builder) prepare(in *Instance, m scene.Affine, c *clip) bool {
 	if !c.masked {
 		return true
 	}
+	if b.localClip(in, m, c) {
+		return true
+	}
 	// Stationary clips can often reduce to one rounded rectangle, even
 	// around scaled content or a fractional scrolling viewport. Evaluate
 	// that geometry in the shader instead of rasterizing a window-sized mask.

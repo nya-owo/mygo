@@ -80,6 +80,58 @@ func TestClipMaskMatchesPerPixelCoverage(t *testing.T) {
 	}
 }
 
+// A card turning over in perspective, and one turned and scaled, large
+// enough for most of each row to be covered whole.
+func TestClipMaskOfTurningCards(t *testing.T) {
+	area := image.Rect(-7, 180, 620, 420)
+	card := scene.Rect{X: 20.5, Y: 200, W: 560, H: 190}
+	turned := func(g, h float32) scene.Affine {
+		m := scene.Translation(300, 200).Mul(scene.Affine{A: 1, C: 9 * h, D: 0.94, G: g, H: h, Set: true})
+		return m.Mul(scene.Translation(-300, -200))
+	}
+	masked := scene.ClipShape{Rect: card, Transform: turned(0, -6e-5), Paint: scene.PaintLinear,
+		Gradient: [4]float32{20, 200, 580, 390}, Color: scene.Color{A: 255}}
+	for i, clips := range [][]scene.ClipShape{
+		{{Rect: card, Radii: [4]float32{36, 36, 36, 36}, Transform: turned(0, -6e-5)}},
+		{{Rect: card, Radii: [4]float32{36, 0, 90, 12}, Transform: turned(3e-4, 1e-3)}},
+		{{Rect: card, Transform: turned(-2e-4, -9e-4)}, {Rect: scene.Rect{X: 60, Y: 190, W: 300, H: 300}, Radii: [4]float32{20, 20, 20, 20}}},
+		{{Rect: card, Radii: [4]float32{36, 36, 36, 36}, Transform: scene.Rotation(11).Mul(scene.Scaling(0.8, 1.1))}},
+		{{Rect: card, Radii: [4]float32{36, 36, 36, 36}, Transform: turned(0, 1e-2)}},
+		{{Rect: scene.Rect{X: 20, Y: 353, W: 560, H: 36}, Transform: turned(0, -6e-5)}, {Rect: card, Radii: [4]float32{36, 36, 36, 36}, Transform: turned(0, -6e-5)}},
+	} {
+		want, got := referenceClipMask(clips, area), ClipMask(nil, clips, area).Pix
+		covered := 0
+		for k := 3; k < len(want); k += 4 {
+			if got[k] != want[k] {
+				px := k / 4
+				t.Fatalf("case %d: pixel (%d, %d) is %d, want %d", i, px%area.Dx()+area.Min.X, px/area.Dx()+area.Min.Y, got[k], want[k])
+			}
+			if want[k] == 255 {
+				covered++
+			}
+		}
+		if covered < 1000 {
+			t.Errorf("case %d: %d pixels covered whole", i, covered)
+		}
+	}
+	// A mask's own pixels are worked out at each of them.
+	plain := masked
+	plain.Paint = scene.PaintSolid
+	whole, faded := ClipMask(nil, []scene.ClipShape{plain}, area).Pix, ClipMask(nil, []scene.ClipShape{masked}, area).Pix
+	least, most := byte(255), byte(0)
+	for k := 3; k < len(whole); k += 4 {
+		if whole[k] == 0 && faded[k] != 0 {
+			t.Fatalf("a masked clip shows at %d where it does not reach", k/4)
+		}
+		if whole[k] == 255 {
+			least, most = min(least, faded[k]), max(most, faded[k])
+		}
+	}
+	if least > 40 || most < 200 {
+		t.Errorf("a masked clip lets %d to %d through, want most of the gradient", least, most)
+	}
+}
+
 func TestClipMaskReusesAndResizesItsImage(t *testing.T) {
 	clips := []scene.ClipShape{{Rect: scene.Rect{X: 2, Y: 2, W: 40, H: 30}, Radii: [4]float32{8, 8, 8, 8}}}
 	img := ClipMask(nil, clips, image.Rect(0, 0, 50, 40))
@@ -103,6 +155,9 @@ func BenchmarkClipMaskRoundedCard(b *testing.B) {
 	}{
 		{"card", []scene.ClipShape{card}, image.Rect(32, 136, 3432, 2136)},
 		{"cell", []scene.ClipShape{card, cell}, image.Rect(32, 200, 1932, 264)},
+		{"turning", []scene.ClipShape{{Rect: scene.Rect{X: 441, Y: 211, W: 2010, H: 318}, Radii: [4]float32{36, 36, 36, 36},
+			Transform: scene.Affine{A: 0.99847, C: -0.0096749, D: 0.996425, X: 2.211, Y: 0.4675, H: -6.69e-06, Set: true}}},
+			image.Rect(438, 211, 2454, 530)},
 	} {
 		b.Run(bc.name, func(b *testing.B) {
 			img := ClipMask(nil, bc.clips, bc.area)

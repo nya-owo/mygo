@@ -64,6 +64,15 @@ func (s *System) LaterGlyphs() {
 	_, s.later.on = s.engine().(asideGlyphs)
 }
 
+// FillGlyphs rasterizes the glyphs left blank so far and fills them in, for
+// a painter that reads what it painted; those that follow are left blank
+// again.
+func (s *System) FillGlyphs() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.finishGlyphs()
+}
+
 // FinishGlyphs rasterizes the glyphs left blank since LaterGlyphs and fills
 // them in.
 func (s *System) FinishGlyphs() {

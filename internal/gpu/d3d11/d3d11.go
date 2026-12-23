@@ -552,7 +552,7 @@ func (r *Renderer) init() error {
 	// The window's swap chain presents with tearing, uncapped, where the
 	// system can (uncapped.go).
 	r.tearing = r.uncapped && !r.composed && tearingSupported(r.factory)
-	r.b.Classes = true
+	r.b.Classes, r.b.LocalClips = true, true
 	cd := bufferDesc{ByteWidth: 16, Usage: usageDefault, BindFlags: bindConstantBuffer}
 	if failed(call(r.device, devCreateBuffer, uintptr(unsafe.Pointer(&cd)), 0, uintptr(unsafe.Pointer(&r.cbuf)))) {
 		return errors.New("d3d11: cannot create the constant buffer")
@@ -1304,7 +1304,7 @@ func (r *Renderer) drawCanvas(c *scene.Image) error {
 	t := r.canvases[c.ID()]
 	if t == nil {
 		t = &canvasTexture{canvas: weak.Make(c)}
-		t.b.Classes, t.b.NoClasses = r.b.Classes, r.b.NoClasses
+		t.b.Classes, t.b.NoClasses, t.b.LocalClips = r.b.Classes, r.b.NoClasses, r.b.LocalClips
 		r.canvases[c.ID()] = t
 	}
 	t.lastFrame = r.frame // drawn or shown: the sweep keeps a transient canvas's texture
@@ -2345,7 +2345,7 @@ func (r *Renderer) trimIdle(all bool) {
 	free(&r.instBuf)
 	r.instCap = 0
 	r.b.Release()
-	r.b.Classes = true // Release empties the builder
+	r.b.Classes, r.b.LocalClips = true, true // Release empties the builder
 	r.diff.Release()
 	r.held = false
 	was := r.idle

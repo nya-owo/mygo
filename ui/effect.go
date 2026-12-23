@@ -221,6 +221,7 @@ func (p *Painter) ShaderFill(fx *scene.Effect, box Rect, in ShaderInput, fn func
 	p.opaque = false
 	fn()
 	p.opaque = opaque
+	p.e.text.FillGlyphs() // they are copied, and their bounds taken
 	origin := p.snap(box)
 	at := p.xf
 	tail := append([]scene.Op(nil), p.s.Ops[start:]...)
