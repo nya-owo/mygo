@@ -160,6 +160,7 @@ func (p *Painter) drawnInk(id nodeID, box Rect, from int, spilled uint64, first 
 		xe.drawInk = unbounded
 		return
 	}
+	p.e.text.FillGlyphs() // their bounds tell
 	b, ok := opsInk(p.s, from)
 	if !ok {
 		xe.drawInk = unbounded

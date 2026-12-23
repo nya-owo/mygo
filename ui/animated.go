@@ -273,7 +273,7 @@ func (x *Animated) Play(frames []Keyframe, options ...KeyframeOptions) {
 		o = options[0]
 	}
 	now := x.e.time()
-	s := &sequence{frames: slices.Clone(frames), options: o, start: now.Add(o.Delay), from: x.val.Peek()}
+	s := &sequence{frames: slices.Clone(frames), options: o, start: now.Add(o.Delay), from: x.val.Peek(), at: now, young: youngFrames}
 	if x.e.reduceMotion && !o.NonMotion || x.e.instant {
 		x.settle(s.final(), now)
 		return
@@ -306,6 +306,7 @@ func (x *Animated) moving(on bool) {
 func (x *Animated) step(f Frame) bool {
 	reduce, instant := x.e.reduceMotion, x.e.instant
 	if s := x.seq; s != nil {
+		s.await(f.Now, x.e.lateBy)
 		v, done := s.sample(f.Now)
 		if reduce && !s.options.NonMotion || instant {
 			v, done = s.final(), true
@@ -318,6 +319,7 @@ func (x *Animated) step(f Frame) bool {
 		return true
 	}
 	tr := &x.tr
+	tr.await(f.Now, x.e.lateBy)
 	tr.advance(f.Now)
 	if reduce && !x.cur.NonMotion || instant {
 		x.settle(float32(tr.goal()[0]), f.Now)
@@ -448,6 +450,22 @@ type sequence struct {
 	// from is the first value the first time through, which interrupting
 	// a sequence starts from.
 	from float32
+	// at is the time of the last frame that showed it, and young counts the
+	// frames it still waits for when late, as a track's does.
+	at    time.Time
+	young uint8
+}
+
+// await is track.await for a sequence.
+func (s *sequence) await(now time.Time, frame time.Duration) {
+	if s.young == 0 {
+		return
+	}
+	s.young--
+	if d := now.Sub(s.at); frame > 0 && d > 2*frame {
+		s.start = s.start.Add(d - frame)
+	}
+	s.at = now
 }
 
 func (s *sequence) final() float32 {

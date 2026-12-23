@@ -76,6 +76,7 @@ func (p *Painter) paintGroup(id nodeID, x, y float32) bool {
 		}
 		return false
 	}
+	p.e.text.FillGlyphs() // their bounds tell
 	sc := st.img.Scene
 	over, flat := overlapping(sc, sc.Ops, scene.Rect{W: float32(st.bmp.w), H: float32(st.bmp.h)})
 	if flat || !over {
@@ -126,6 +127,7 @@ func (p *Painter) dropGroup(id nodeID, xe *nodeExt) {
 // into its layer in place of it, and so from the next frame on.
 func (p *Painter) checkGroup(id nodeID, x, y float32, m groupMark) {
 	s := p.s
+	p.e.text.FillGlyphs() // their bounds tell
 	c, sc := p.clip, p.scale
 	if over, flat := overlapping(s, s.Ops[m.ops:], scene.Rect{X: c.X * sc, Y: c.Y * sc, W: c.W * sc, H: c.H * sc}); !over || flat {
 		return

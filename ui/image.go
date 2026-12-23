@@ -32,10 +32,12 @@ type Bitmap struct {
 	// smaller. fresh counts the levels made from the current picture;
 	// Update keeps the others to redo in place, so their textures stay
 	// too. released says ReleasePixels dropped the pixels of the picture
-	// and of the levels, which GPU renderers upload again from remake.
+	// and of the levels, which GPU renderers upload again from remake,
+	// and aside that remake may run on any goroutine.
 	levels   []*scene.Image
 	fresh    int
 	released bool
+	aside    bool
 	// views are the Images showing it, which Update paints again;
 	// videoPix are the pixels a frame of video was converted into, and
 	// chroma the chroma of an I420 frame, interleaved as NV12's

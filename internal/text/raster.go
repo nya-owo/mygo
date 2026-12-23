@@ -121,6 +121,9 @@ func (g GlyphImage) inColor() bool { return g.Colored || g.Subpixel }
 type atlasEntry struct {
 	GlyphImage
 	used uint64 // the last frame that drew it
+	// later is one more than the place in System.later of a glyph still to
+	// be rasterized (LaterGlyphs), 0 once it is.
+	later int32
 }
 
 // BeginFrame starts painting a frame: the masks drawn for the previous
@@ -128,6 +131,7 @@ type atlasEntry struct {
 func (s *System) BeginFrame() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.finishGlyphs() // of a paint that broke off
 	s.MaskAtlas.ResetTransient()
 	clear(s.transient)
 	s.forgetLeftOut()
@@ -373,7 +377,7 @@ func (s *System) glyphMiss(fe *glyphFastEntry, key glyphKey, scale float32, q, n
 		default:
 			g = s.rasterize(key.font, key.id, scale, float32(q)/float32(n), key.shade, key.subpixel, hint)
 		}
-		e = &atlasEntry{g, s.frame}
+		e = &atlasEntry{GlyphImage: g, used: s.frame}
 		if s.failed == failed { // not left out of a full atlas
 			s.glyphs[key] = e
 		} else {
@@ -383,6 +387,9 @@ func (s *System) glyphMiss(fe *glyphFastEntry, key glyphKey, scale float32, q, n
 			s.outGlyphs[key] = struct{}{}
 			return g
 		}
+	}
+	if e.later != 0 {
+		s.finishGlyphs()
 	}
 	fe.key = key
 	fe.entry = e
@@ -405,7 +412,7 @@ func (s *System) glyphLocked(f *Font, id uint32, scale, x float32, shade Shade, 
 	}
 	fe := &s.glyphFast[fastGlyphSlot(f, id, uint8(q))]
 	var g GlyphImage
-	if fe.entry != nil && fe.key == key {
+	if fe.entry != nil && fe.key == key && fe.entry.later == 0 {
 		fe.entry.used = s.frame
 		g = fe.entry.GlyphImage
 	} else {
@@ -422,11 +429,14 @@ func (s *System) glyph(f *Font, id uint32, scale, x float32, shade Shade, opaque
 	return g
 }
 
-// AppendGlyphs appends the scene glyphs of a layout's visible lines under
-// a single lock acquisition, avoiding per-glyph mutex and map overhead.
-func (s *System) AppendGlyphs(dst []scene.Glyph, l *Layout, x, y, scale, dx, dy, clipY0, clipY1 float32, shade Shade, opaque, hint bool, gc scene.Color, gw uint16) ([]scene.Glyph, int) {
+// AppendGlyphs appends the scene glyphs of a layout's visible lines to into
+// under a single lock acquisition, avoiding per-glyph mutex and map
+// overhead. It returns how many lines don't show. Between LaterGlyphs and
+// FinishGlyphs, those not rasterized yet are blank until the latter.
+func (s *System) AppendGlyphs(into *scene.Scene, l *Layout, x, y, scale, dx, dy, clipY0, clipY1 float32, shade Shade, opaque, hint bool, gc scene.Color, gw uint16) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	dst := into.Glyphs
 	eng := s.engine()
 	unhint := s.unhinted(hint)
 	useHint := !unhint
@@ -459,27 +469,35 @@ func (s *System) AppendGlyphs(dst []scene.Glyph, l *Layout, x, y, scale, dx, dy,
 			key := glyphKey{font: f, id: g.ID, scale: scaleKey, subX: uint8(q), shade: fshade, subpixel: subpixel, unhinted: unhint}
 			fe := &fast[fastGlyphSlot(f, g.ID, uint8(q))]
 			var gi GlyphImage
+			var later int32
 			if fe.entry != nil && fe.key == key {
 				fe.entry.used = s.frame
-				gi = fe.entry.GlyphImage
-			} else {
+				gi, later = fe.entry.GlyphImage, fe.entry.later
+			} else if later = s.glyphLater(fe, key, scale, q, n, useHint); later == 0 {
 				gi = s.glyphMiss(fe, key, scale, q, n, useHint, nil)
 			}
-			if !gi.OK {
+			if !gi.OK && later == 0 {
 				continue
 			}
 			gb := baseline
 			if g.Y != line.Baseline {
 				gb = eng.baseline((y+g.Y)*scale + dy)
 			}
+			if later != 0 {
+				s.later.at(into, len(dst), later)
+			}
 			dst = append(dst, scene.Glyph{
 				X: float32(math.Floor(float64(pen))) + gi.Left + carry, Y: gb + gi.Top, W: float32(gi.W), H: float32(gi.H),
 				U: gi.X, V: gi.Y, UW: gi.W, VH: gi.H,
 				Color: gc, Wide: gw, Colored: gi.Colored, Subpixel: gi.Subpixel, Thin: gi.Thin,
 			})
+			if later != 0 {
+				dst[len(dst)-1].W = blank(later - 1)
+			}
 		}
 	}
-	return dst, culls
+	into.Glyphs = dst
+	return culls
 }
 
 // Origin returns where Glyph puts the origin of a glyph of f whose pen is
@@ -568,7 +586,11 @@ func (s *System) engineGlyph(f *Font, id uint32, scale, dx float32, shade Shade,
 }
 
 func (s *System) rasterize(f *Font, id uint32, scale, dx float32, shade Shade, subpixel, hint bool) GlyphImage {
-	b := s.engineGlyph(f, id, scale, dx, shade, subpixel, hint)
+	return s.put(f, s.engineGlyph(f, id, scale, dx, shade, subpixel, hint))
+}
+
+// put puts the bitmap of a glyph of f into its atlas.
+func (s *System) put(f *Font, b bitmap) GlyphImage {
 	if b.w <= 0 || b.h <= 0 || b.w > 2048 || b.h > 2048 {
 		return GlyphImage{}
 	}
@@ -772,7 +794,7 @@ func (s *System) mask(key uint64, draw func() (w, h int, pix []byte), ask bool) 
 	g := GlyphImage{OK: true, X: uint16(x), Y: uint16(y), W: uint16(w), H: uint16(h)}
 	if lasting {
 		delete(s.recent, key)
-		s.masks[key] = &atlasEntry{g, s.frame}
+		s.masks[key] = &atlasEntry{GlyphImage: g, used: s.frame}
 	} else {
 		s.transient[key] = g
 		s.recent[key] = seenAt

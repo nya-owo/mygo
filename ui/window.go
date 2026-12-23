@@ -141,6 +141,7 @@ func (v *Content) AttachContent(conn *surface.Conn) {
 	surface.Current = currentConn
 	h := &windowHost{conn: conn}
 	e := newEngine(h)
+	e.onScreen = true
 	e.accessPace, e.accessLater = accessPace, h.later
 	h.e = e
 	conn.Event = h.event
@@ -375,6 +376,15 @@ const frameIdle = 2 * time.Second
 // and Vulkan's trim themselves.
 type idleTrimmer interface{ TrimIdle() }
 
+// hiddenIdle is how long after its last frame a window out of sight,
+// hidden or minimized, has its GPU renderer let go of all it holds
+// (hiddenTrimmer): one that comes back sooner shows at once.
+const hiddenIdle = 30 * time.Second
+
+// hiddenTrimmer is an idleTrimmer that keeps the textures of images for the
+// next frame, which TrimHidden lets go of.
+type hiddenTrimmer interface{ TrimHidden() }
+
 // armIdle has idle run d from now, unless it runs sooner already.
 func (h *windowHost) armIdle(d time.Duration) {
 	if h.conn.Post == nil {
@@ -417,6 +427,13 @@ func (h *windowHost) idle() {
 	}
 	if r, ok := h.gpu.(idleTrimmer); ok {
 		r.TrimIdle()
+	}
+	if r, ok := h.gpu.(hiddenTrimmer); ok && h.occluded() {
+		if since := time.Since(h.lastPresent); since < hiddenIdle {
+			h.armIdle(hiddenIdle - since)
+		} else {
+			r.TrimHidden()
+		}
 	}
 	if s, ok := h.conn.Surface.(platform.IdleSurface); ok {
 		s.Idle()
@@ -608,6 +625,9 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
 			// What was removed while it showed, which no frame freed
 			// yet, is freed once idle.
 			h.e.askTidy()
+			if _, ok := h.gpu.(hiddenTrimmer); ok {
+				h.armIdle(frameIdle)
+			}
 		}
 		if ev.Kind == platform.SurfaceShown && h.held && !h.occluded() {
 			// What changed out of sight draws now.

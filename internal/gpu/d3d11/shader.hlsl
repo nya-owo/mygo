@@ -210,13 +210,16 @@ float localCoverage(float2 p, float4 rect, float4 radii, float affine, Frame fr)
 float clipCoverage(VSOut i) {
 	Frame fr = frameOf(i);
 	float2 world = fr.s;
-	if (i.transform1.w > 2.5)
+	// A rounded clip under the instance's transform.
+	bool local = i.transform1.w > 3.5;
+	if (i.transform1.w > 2.5 && !local)
 		return 1;
 	if (i.transform1.w < 0.5)
 		return rectCoverage(world, i.clip, i.clipRadii);
-	if (i.transform1.w > 1.5)
-		return localCoverage(i.pt.xy, i.clip, float4(0, 0, 0, 0), i.transform0.w, fr) *
-			   clipTex.Sample(samp, (world - i.clipRadii.xy) / i.clipRadii.zw).a;
+	if (i.transform1.w > 1.5) {
+		float c = localCoverage(i.pt.xy, i.clip, local ? i.clipRadii : float4(0, 0, 0, 0), i.transform0.w, fr);
+		return local ? c : c * clipTex.Sample(samp, (world - i.clipRadii.xy) / i.clipRadii.zw).a;
+	}
 	return clipTex.Sample(samp, (world - i.clip.xy) / i.clip.zw).a;
 }
 float4 sampleLocal(Texture2D t, float2 uv, float4 src, float affine) {

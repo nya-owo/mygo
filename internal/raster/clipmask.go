@@ -13,8 +13,8 @@ import (
 // moving content under a stationary clip costs no CPU pixel work.
 //
 // A row works out coverage only near the clips' edges: it is 0 outside a
-// clip's bounds and 1 within the span every clip without a transform
-// covers entirely, filled a run at a time. Large masks take several cores.
+// clip's bounds and 1 within the span every clip covers entirely, filled a
+// run at a time. Large masks take several cores.
 func ClipMask(dst *scene.Image, clips []scene.ClipShape, area image.Rectangle) *scene.Image {
 	w, h := area.Dx(), area.Dy()
 	if dst == nil {
@@ -51,7 +51,11 @@ func rasterClipMask(dst *scene.Image, clips []scene.ClipShape, area image.Rectan
 			// What is behind the viewer has no useful bounds.
 			mc.x0, mc.x1, mc.y0, mc.y1 = math.MinInt, math.MaxInt, math.MinInt, math.MaxInt
 		}
-		m.transformed = m.transformed || c.Transform.Set || mc.masked
+		if mc.valid {
+			mc.spans = newClipSpans(c, mc.shape.radii, mc.inverse, area)
+		}
+		mc.each = mc.masked || c.Transform.Set && !mc.spans.ok
+		m.each = m.each || mc.each
 	}
 	workers := max(min(runtime.GOMAXPROCS(0), w*h/workArea, maxWorkers), 1)
 	if workers == 1 {
@@ -69,9 +73,9 @@ type clipMasker struct {
 	dst   *scene.Image
 	area  image.Rectangle
 	clips []maskClip
-	// transformed tells that a clip is transformed or masked, so no run
-	// is solid.
-	transformed bool
+	// each tells that a clip's coverage is worked out at each pixel, so no
+	// run is solid.
+	each bool
 }
 
 type maskClip struct {
@@ -80,6 +84,10 @@ type maskClip struct {
 	valid              bool
 	mask               clipMasking
 	masked             bool
+	// spans are those of a transformed clip, and each says that it has
+	// none, or is masked.
+	spans ClipSpans
+	each  bool
 	// x0, x1, y0 and y1 bound the frame pixels the clip covers at all.
 	x0, x1, y0, y1 int
 }
@@ -90,7 +98,7 @@ func (m *clipMasker) row(_, y int) {
 	pix := m.dst.Pix[4*y*w:][:4*w]
 	fy := y + m.area.Min.Y
 	// [lo, hi) are the frame pixels any clip covers, [slo, shi) those
-	// every clip without a transform covers entirely.
+	// every clip but those worked out at each pixel covers entirely.
 	lo, hi := m.area.Min.X, m.area.Max.X
 	slo, shi := lo, hi
 	for i := range m.clips {
@@ -100,7 +108,15 @@ func (m *clipMasker) row(_, y int) {
 			break
 		}
 		lo, hi = max(lo, c.x0), min(hi, c.x1)
-		if c.transform.Set || c.masked {
+		if c.spans.ok {
+			a, b, sa, sb := c.spans.row(fy)
+			lo, hi = max(lo, a), min(hi, b)
+			if !c.masked {
+				slo, shi = max(slo, sa), min(shi, sb)
+			}
+			continue
+		}
+		if c.each {
 			continue
 		}
 		a, b := solidSpan(&c.shape, float32(fy), float32(fy+1))
@@ -115,7 +131,7 @@ func (m *clipMasker) row(_, y int) {
 	wy := float32(fy) + 0.5
 	for x := lo; x < hi; x++ {
 		at := 4 * (x - m.area.Min.X)
-		if x >= slo && x < shi && !m.transformed {
+		if x >= slo && x < shi && !m.each {
 			// Every clip covers the rest of the run entirely.
 			n := 4 * (shi - x)
 			fillAlpha(pix[at:at+n], 255)
@@ -126,7 +142,7 @@ func (m *clipMasker) row(_, y int) {
 		cov := float32(1)
 		for i := range m.clips {
 			c := &m.clips[i]
-			if !c.transform.Set && !c.masked && x >= slo && x < shi {
+			if !c.each && x >= slo && x < shi {
 				continue
 			}
 			cov *= transformedCoverage(&c.shape, c.transform, c.inverse, wx, wy)

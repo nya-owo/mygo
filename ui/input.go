@@ -436,7 +436,12 @@ func (e *engine) event(ev platform.SurfaceEvent) bool {
 	}()
 	defer e.ctx.enter()()
 	defer e.focusInput()
-	defer e.tellHandled(e.handled)
+	if ev.Kind == platform.PointerMove || ev.Kind == platform.PointerScroll {
+		// A mouse sends a thousand of them a second, several a frame.
+		defer e.tellInFrame(e.handled)
+	} else {
+		defer e.tellHandled(e.handled)
+	}
 	if e.zoomed() {
 		e.fromWindow(&ev)
 	}
@@ -802,6 +807,7 @@ func (e *engine) track(p Point) {
 			at := e.unpose(id, p)
 			fn := xe.onMove
 			e.handle(func() { fn(at.X-r.X, at.Y-r.Y) })
+			e.handled-- // OnHandled says so
 			break
 		}
 	}

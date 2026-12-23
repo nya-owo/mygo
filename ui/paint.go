@@ -103,6 +103,8 @@ func (e *engine) paint() {
 		}
 		e.painter = Painter{e: e, s: cur, prev: prev, scale: s, opacity: 1, reuse: reuse,
 			clip: Rect{0, 0, e.width, e.height}, under: under, holes: e.holes[:0]}
+		e.layerAtlases = e.layerAtlases[:0]
+		e.text.LaterGlyphs()
 		e.painter.node(e.root, 0, 0, [3]int32{}, [3]int32{}, true)
 		lift, _ := e.matches.(lifter)
 		if lift != nil {
@@ -135,6 +137,13 @@ func (e *engine) paint() {
 			// A text's handles, over all of it.
 			e.touch.paintTop(&e.painter)
 		}
+		e.text.FinishGlyphs()
+		// The glyphs filled in now may have sized an empty atlas anew, which
+		// moves none painted: the layers of this paint hold.
+		for _, at := range e.layerAtlases {
+			*at = [2]uint64{e.text.MaskAtlas.Generation(), e.text.ColorAtlas.Generation()}
+		}
+		clear(e.layerAtlases)
 		if e.paths != nil && len(e.paths.spill.layers) > 0 {
 			// The layers of paths drawn on the CPU hold what they drew.
 			e.finishSpills()
@@ -998,6 +1007,7 @@ func (p *Painter) paintStretchLayer(
 		p.s.Canvases = append(p.s.Canvases, sl.img)
 		sl.x0, sl.y0, sl.w, sl.h, sl.scale, sl.sx, sl.sy, sl.theme, sl.drawn = x0, y0, w, h, s, sx, sy, e.theme, true
 		sl.atlases = [2]uint64{e.text.MaskAtlas.Generation(), e.text.ColorAtlas.Generation()}
+		e.layerAtlases = append(e.layerAtlases, &sl.atlases)
 		e.stats.Layers++
 	}
 	p.xf = m.Pixels(s)
@@ -1519,7 +1529,7 @@ func (p *Painter) glyphs(l *text.Layout, x, y float32, c style.Color, colorAt fu
 	}
 	if colorAt == nil {
 		var culls int
-		p.s.Glyphs, culls = sys.AppendGlyphs(p.s.Glyphs, l, x, y, s, gs.dx, gs.dy, p.clip.Y, p.clip.Y+p.clip.H, shade, lcd, gs.hint(), gc, gw)
+		culls = sys.AppendGlyphs(p.s, l, x, y, s, gs.dx, gs.dy, p.clip.Y, p.clip.Y+p.clip.H, shade, lcd, gs.hint(), gc, gw)
 		p.culls += culls
 		if end := int32(len(p.s.Glyphs)); end > start {
 			gs.op(p, start, end)

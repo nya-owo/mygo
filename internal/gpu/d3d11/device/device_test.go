@@ -156,3 +156,24 @@ var (
 	procRegDeleteValue = advapi32.NewProc("RegDeleteValueW")
 	procRegDeleteKey   = advapi32.NewProc("RegDeleteKeyW")
 )
+
+// The driver runs no threads of its own for a device that draws windows,
+// for the memory they take; WARP keeps its threads, which draw.
+func TestDriverThreads(t *testing.T) {
+	const getCreationFlags, noDriverThreads = 38, 0x8
+	flags := func(drivers ...uintptr) (uintptr, bool) {
+		dev, ctx, _, err := create(0, drivers...)
+		if err != nil {
+			return 0, false
+		}
+		defer deviceCall(dev, release)
+		defer deviceCall(ctx, release)
+		return deviceCall(dev, getCreationFlags), true
+	}
+	if f, ok := flags(hardware); ok && f&noDriverThreads == 0 {
+		t.Errorf("a device on the GPU has flags %#x: the driver's threads are on", f)
+	}
+	if f, ok := flags(warp); ok && f&noDriverThreads != 0 {
+		t.Errorf("a WARP device has flags %#x: it draws on one core", f)
+	}
+}

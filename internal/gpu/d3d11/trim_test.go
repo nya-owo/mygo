@@ -72,8 +72,9 @@ func TestTrimDrawing(t *testing.T) {
 	}
 }
 
-// TestTrimDrawingImages checks that the images of a page left go while
-// the window draws another, and come back drawn the same with it.
+// TestTrimDrawingImages checks that the images of a page left stay while
+// the window draws another, but those beyond keptImages, and come back
+// drawn the same with it.
 func TestTrimDrawingImages(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -96,10 +97,18 @@ func TestTrimDrawingImages(t *testing.T) {
 		t.Fatal("the images drawn were freed")
 	}
 	plain := &scene.Scene{Width: s.Width, Height: s.Height, Clear: s.Clear, MaskAtlas: s.MaskAtlas, ColorAtlas: s.ColorAtlas}
+	n := len(r.images)
 	draw(plain)
+	draw(plain)
+	if len(r.images) != n {
+		t.Errorf("kept %d of the %d images of the page left", len(r.images), n)
+	}
+	kept := keptImages
+	defer func() { keptImages = kept }()
+	keptImages = 0
 	draw(plain)
 	if n := len(r.images); n != 0 {
-		t.Errorf("kept %d images of the page left", n)
+		t.Errorf("kept %d images beyond what may stay", n)
 	}
 	if err := r.draw(s); err != nil {
 		t.Fatal(err)

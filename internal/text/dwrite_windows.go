@@ -407,6 +407,8 @@ type dwrite struct {
 	factory  uintptr // IDWriteFactory
 	factory2 uintptr // IDWriteFactory2, from Windows 8.1
 	factory3 uintptr // IDWriteFactory3, from Windows 10
+	// modes are the rendering modes DirectWrite recommended (mode).
+	modes    map[modeKey][2]uintptr
 	factory5 uintptr // IDWriteFactory5, from Windows 10 1703
 	system   uintptr // the system font collection
 	locale   []uint16
@@ -1653,6 +1655,29 @@ func (e *dwrite) mode(f *Font, scale float32) (mode, gridFit uintptr) {
 	if e.aliased {
 		return renderingModeAliased, gridFitModeDefault
 	}
+	// Each glyph made asks it, and it costs several calls.
+	key := modeKey{f, scale}
+	if m, ok := e.modes[key]; ok {
+		return m[0], m[1]
+	}
+	mode, gridFit = e.recommendedMode(f, scale)
+	if e.modes == nil || len(e.modes) >= maxModes {
+		e.modes = map[modeKey][2]uintptr{}
+	}
+	e.modes[key] = [2]uintptr{mode, gridFit}
+	return mode, gridFit
+}
+
+// maxModes bounds the fonts and scales whose modes are kept: a text that
+// zooms goes through many.
+const maxModes = 256
+
+type modeKey struct {
+	font  *Font
+	scale float32
+}
+
+func (e *dwrite) recommendedMode(f *Font, scale float32) (mode, gridFit uintptr) {
 	mode, gridFit = renderingModeNaturalSymmetric, gridFitModeDefault
 	face, index := uintptr(0), 0
 	if e.factory3 != 0 {
@@ -1776,6 +1801,27 @@ func (e *dwrite) hinted(f *Font, id uint32, scale, dx float32, subpixel, hint bo
 			return b
 		}
 	}
+	return e.outlined(f, run, scale, dx, subpixel, hint)(&e.scratch)
+}
+
+// glyphAside is glyph, or unhintedGlyph, for any goroutine (asideGlyphs).
+func (e *dwrite) glyphAside(f *Font, id uint32, scale, dx float32, subpixel, hint bool) func(scratch *[]byte) bitmap {
+	if f.color || f.native == 0 || e.factory2 == 0 {
+		return nil
+	}
+	e.settings()
+	if shifts, ok := f.data.(cellShifts); ok {
+		dx += shifts[id] * scale
+	}
+	index := uint16(id)
+	var advance float32
+	run := dwGlyphRun{fontFace: f.native, fontEmSize: f.Size * scale, glyphCount: 1, glyphIndices: &index, glyphAdvances: &advance}
+	return e.outlined(f, run, scale, dx, subpixel, hint)
+}
+
+// outlined returns what draws a run of one glyph of f from its outline. It
+// reads what it needs of the engine and f now, and may run on any goroutine.
+func (e *dwrite) outlined(f *Font, run dwGlyphRun, scale, dx float32, subpixel, hint bool) func(scratch *[]byte) bitmap {
 	mode, gridFit := e.mode(f, scale)
 	ratio := float64(1)
 	if !hint && mode != renderingModeAliased {
@@ -1788,24 +1834,23 @@ func (e *dwrite) hinted(f *Font, id uint32, scale, dx float32, subpixel, hint bo
 		}
 	}
 	subpixel = subpixel && e.clearType
-	a, r, ok := e.analyzeAs(&run, dx, 0, mode, gridFit, subpixel)
-	if !ok {
-		return bitmap{}
-	}
-	defer release(a)
-	w, h := int(r.right-r.left), int(r.bottom-r.top)
-	if subpixel {
-		pix := e.subpixels(a, r)
-		if pix == nil {
+	return func(scratch *[]byte) bitmap {
+		a, r, ok := e.analyzeAs(&run, dx, 0, mode, gridFit, subpixel)
+		if !ok {
 			return bitmap{}
 		}
-		return bitmap{left: int(r.left), top: int(r.top), w: w, h: h, pix: pix, subpixel: true}.scaleCoverage(ratio)
+		defer release(a)
+		b := bitmap{left: int(r.left), top: int(r.top), w: int(r.right - r.left), h: int(r.bottom - r.top), subpixel: subpixel}
+		if subpixel {
+			b.pix = e.subpixels(a, r, scratch)
+		} else {
+			b.pix = e.alpha(a, r, scratch)
+		}
+		if b.pix == nil {
+			return bitmap{}
+		}
+		return b.scaleCoverage(ratio)
 	}
-	alpha := e.alpha(a, r)
-	if alpha == nil {
-		return bitmap{}
-	}
-	return bitmap{left: int(r.left), top: int(r.top), w: w, h: h, pix: alpha}.scaleCoverage(ratio)
 }
 
 // scaleCoverage resizes a mask around the glyph origin, counting the
@@ -1876,13 +1921,13 @@ func (e *dwrite) join() bool { return false }
 // subpixels returns the ClearType coverage of an analyzed run's pixels in
 // r, red, green, blue and their mean for each, at the system's ClearType
 // level: none (0) is the mean of the three.
-func (e *dwrite) subpixels(a uintptr, r dwRect) []byte {
+func (e *dwrite) subpixels(a uintptr, r dwRect, scratch *[]byte) []byte {
 	w, h := int(r.right-r.left), int(r.bottom-r.top)
 	n := 3 * w * h
-	if cap(e.scratch) < n {
-		e.scratch = make([]byte, n)
+	if cap(*scratch) < n {
+		*scratch = make([]byte, n)
 	}
-	buf := e.scratch[:n]
+	buf := (*scratch)[:n]
 	if failed(call(a, glyphsCreateAlphaTexture, textureClearType3x1, uintptr(unsafe.Pointer(&r)), uintptr(unsafe.Pointer(&buf[0])), uintptr(n))) {
 		return nil
 	}
@@ -2054,7 +2099,7 @@ func (e *dwrite) texture(mode uintptr, clearType bool) uintptr {
 }
 
 // alpha returns the coverage of an analyzed run's pixels in r.
-func (e *dwrite) alpha(a uintptr, r dwRect) []byte {
+func (e *dwrite) alpha(a uintptr, r dwRect, scratch *[]byte) []byte {
 	w, h := int(r.right-r.left), int(r.bottom-r.top)
 	out := make([]byte, w*h)
 	if e.factory2 != 0 || e.aliased {
@@ -2064,10 +2109,10 @@ func (e *dwrite) alpha(a uintptr, r dwRect) []byte {
 		return out
 	}
 	n := 3 * w * h
-	if cap(e.scratch) < n {
-		e.scratch = make([]byte, n)
+	if cap(*scratch) < n {
+		*scratch = make([]byte, n)
 	}
-	buf := e.scratch[:n]
+	buf := (*scratch)[:n]
 	if failed(call(a, glyphsCreateAlphaTexture, textureClearType3x1, uintptr(unsafe.Pointer(&r)), uintptr(unsafe.Pointer(&buf[0])), uintptr(n))) {
 		return nil
 	}
@@ -2110,7 +2155,7 @@ func (e *dwrite) colorGlyph(run *dwGlyphRun, dx float32) (bitmap, bool) {
 		if !ok {
 			continue
 		}
-		alpha := e.alpha(a, r)
+		alpha := e.alpha(a, r, &e.scratch)
 		release(a)
 		if alpha == nil {
 			continue

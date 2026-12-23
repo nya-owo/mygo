@@ -12,8 +12,9 @@ import (
 )
 
 // TestTrimIdle checks that an idle renderer gives back the textures of
-// its images, canvases, atlases and blurs, its instance buffer and what
-// its builder keeps (#3329), and that the next frame makes them again and
+// its canvases and blurs, its instance buffer and what its builder keeps
+// (#3329), those of its images and atlases too once out of sight for long
+// (TrimHidden), and that the next frame makes them again and
 // draws as the CPU renderer does, the canvases the scene only shows too.
 func TestTrimIdle(t *testing.T) {
 	runtime.LockOSThread()
@@ -43,9 +44,14 @@ func TestTrimIdle(t *testing.T) {
 			}
 			// The next frames only show the canvases drawn.
 			s.Canvases = nil
+			images, mask, color := len(r.images), r.mask.tex, r.color.tex
 			r.TrimIdle()
+			if len(r.images) != images || r.mask.tex != mask || r.color.tex != color {
+				t.Errorf("idle renderer kept %d of %d images, atlases %#x %#x of %#x %#x", len(r.images), images, r.mask.tex, r.color.tex, mask, color)
+			}
+			r.TrimHidden()
 			if len(r.images) != 0 || len(r.canvases) != 0 || r.mask.tex != 0 || r.color.tex != 0 || r.instBuf != 0 || r.instCap != 0 || len(r.b.Instances) != 0 {
-				t.Errorf("idle renderer kept %d images, %d canvases, atlases %#x %#x, instance buffer %#x of %d, %d instances built",
+				t.Errorf("hidden renderer kept %d images, %d canvases, atlases %#x %#x, instance buffer %#x of %d, %d instances built",
 					len(r.images), len(r.canvases), r.mask.tex, r.color.tex, r.instBuf, r.instCap, len(r.b.Instances))
 			}
 			if !r.idle || r.dev.idle != 1 {

@@ -34,6 +34,7 @@ import (
 	"sync/atomic"
 	"unsafe"
 
+	"github.com/egoist/mygo/internal/raster"
 	"github.com/egoist/mygo/internal/scene"
 )
 
@@ -89,9 +90,10 @@ type Instance struct {
 	// Transform rows map local pixels to the frame. Transform0.w enables
 	// transformed antialiasing, Transform1.w selects how the clip applies: 0
 	// the clip rectangle cut by the shader, 1 a cached clip mask, 2 a hard
-	// clip over a masked one, and 3 none, as the builder found the clip's
+	// clip over a masked one, 3 none, as the builder found the clip's
 	// rectangle to hold the whole quad with room for the antialiasing (see
-	// markFill): the shaders then skip computing it.
+	// markFill): the shaders then skip computing it, and 4 the rounded clip
+	// rectangle under the instance's transform (see localClip).
 	// Transform2 holds the projective row's g and h, the frame point of
 	// local (x, y) being Transform0's and Transform1's dot products with
 	// (x, y, 1) over g*x + h*y + 1, or g*x + h*y - 1 when Transform2.z is
@@ -298,6 +300,9 @@ type Builder struct {
 	GeneralFill, NoClipSkip bool
 	// ClipSkip enables the clip-coverage flag understood by the Metal shader.
 	ClipSkip bool
+	// LocalClips has the shader cut to a transformed clip that shares the
+	// drawing's transform (localClip), for a renderer whose shader does.
+	LocalClips bool
 	// NoShareClips keeps each clip's scissor rectangle for the batches of
 	// what it holds, where sharedScissor would give them the frame's, for
 	// tests and measurements that compare the two.
@@ -343,12 +348,18 @@ type Builder struct {
 	// cuts tells, for each op of the scene, that it pushes a clip that
 	// reaches into the rounded corners of a clip around it
 	// (scene.ClipCorners), which the scissor rectangles don't cut.
-	cuts         []bool
-	corners      scene.ClipCorners
-	pushes       []int
-	clipShapes   []scene.ClipShape
-	maskShapes   []scene.ClipShape
-	maskSlots    []clipMaskSlot
+	cuts       []bool
+	corners    scene.ClipCorners
+	pushes     []int
+	clipShapes []scene.ClipShape
+	maskShapes []scene.ClipShape
+	maskSlots  []clipMaskSlot
+	// spans are those of the transformed clips of the frame that localClip
+	// looked at. extent is where the next instance prepared shows, when not
+	// at its rectangle, and anywhere says that no one knows.
+	spans        []raster.ClipSpans
+	extent       scene.Rect
+	anywhere     bool
 	sharedMasks  bool
 	maskUsed     int
 	frame        uint64
@@ -474,6 +485,8 @@ type clip struct {
 	// (scene.MovedClipOp): drawing under the same transform shares them.
 	scaled     scene.Affine
 	scaledRect scene.Rect
+	// spans is one more than the place in Builder.spans of the clip's.
+	spans int32
 }
 
 // pushed returns the clip that op (an OpPushClip) of s makes within top,
@@ -521,7 +534,7 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 	if !b.sharedMasks {
 		b.frame++
 	}
-	b.clipShapes = b.clipShapes[:0]
+	b.clipShapes, b.spans = b.clipShapes[:0], b.spans[:0]
 	b.startReplay(s)
 	b.Replayed = 0
 	b.Batches = b.Batches[:0]
@@ -681,7 +694,11 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 				if !prepared {
 					prepared = true
 					plain.Rect = [4]float32{0, 0, 1, 1}
+					if b.LocalClips && cur.moved {
+						b.extent = glyphExtent(s.Glyphs[gi:op.End])
+					}
 					plainOK = b.prepare(&plain, op.Transform, cur)
+					b.extent = scene.Rect{}
 					plainMask, plainScissor = b.preparedMask, b.batchScissor(cur)
 				}
 				if !plainOK || g.UW == 0 || g.VH == 0 {
@@ -772,6 +789,21 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 	}
 	b.imageTexture = nil
 	return s
+}
+
+// glyphExtent is where the glyphs without a transform of their own show.
+func glyphExtent(glyphs []scene.Glyph) scene.Rect {
+	x0, y0, x1, y1 := float32(math.Inf(1)), float32(math.Inf(1)), float32(math.Inf(-1)), float32(math.Inf(-1))
+	for i := range glyphs {
+		if g := &glyphs[i]; !g.Transform.Set && g.UW > 0 && g.VH > 0 {
+			x0, y0 = min(x0, g.X-1), min(y0, g.Y-1)
+			x1, y1 = max(x1, g.X+float32(g.UW)+1), max(y1, g.Y+float32(g.VH)+1)
+		}
+	}
+	if x0 > x1 {
+		return scene.Rect{}
+	}
+	return scene.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
 }
 
 // glyphInstance makes in, zero, the instance of glyph g of op, of s,
@@ -1173,7 +1205,7 @@ const shareMax = shadowSplitMin
 // list's content scrolled in its viewport.
 func (b *Builder) sharedScissor(in *Instance, m scene.Affine, sc Scissor) Scissor {
 	frame := b.stack[0].scissor
-	if sc == frame || b.split || b.NoShareClips || b.preparedMask != 0 || in.Transform1[3] == 1 || in.Transform1[3] == 2 ||
+	if sc == frame || b.split || b.NoShareClips || b.preparedMask != 0 || in.Transform1[3] == 1 || in.Transform1[3] == 2 || in.Transform1[3] == 4 ||
 		continuous(in.ClipRadii) {
 		return sc
 	}
@@ -1434,7 +1466,10 @@ func (b *Builder) addInstances(op *scene.Op, fx *scene.EffectOp, cur *clip) {
 	}
 	// What every quad shares: the transform and the clip.
 	shared := Instance{Rect: rect(op.Rect), Params: [4]float32{6, 0, 1, opacity(op.Opacity)}}
-	if !b.prepare(&shared, op.Transform, cur) {
+	b.anywhere = true
+	ok := b.prepare(&shared, op.Transform, cur)
+	b.anywhere = false
+	if !ok {
 		return
 	}
 	batch := Batch{Start: len(b.Instances), Scissor: cur.scissor, Effect: fx.Effect, ClipMask: b.preparedMask, Shader: fx, Uniforms: b.uniformsOf(fx)}
