@@ -71,9 +71,22 @@ func create(flags uintptr, drivers ...uintptr) (device, context uintptr, softwar
 	}
 	levels := []uint32{0xb000, 0xa100, 0xa000} // 11_0, 10_1, 10_0
 	const bgraSupport = 0x20
+	// D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS: the
+	// driver runs no thread of its own that commands are queued to. What
+	// it keeps for that one grows with all a window ever drew: 40 MB of
+	// the process's memory on NVIDIA's after a few songs of lyrics, 1 MB
+	// without. Frames of a user interface have too few commands to gain
+	// from it: they took a quarter less CPU time, and no longer.
+	const noDriverThreads = 0x8
 	var hr uintptr
 	try := func(adapter, driver uintptr) bool {
 		var level uint32
+		flags := flags
+		if driver != warp && flags == 0 {
+			// WARP, which draws on the CPU, would do so on one core; and
+			// a device for video keeps the driver's own way.
+			flags = noDriverThreads
+		}
 		hr, _, _ = procD3D11CreateDevice.Call(adapter, driver, 0, bgraSupport|flags,
 			uintptr(unsafe.Pointer(&levels[0])), uintptr(len(levels)), 7,
 			uintptr(unsafe.Pointer(&device)), uintptr(unsafe.Pointer(&level)), uintptr(unsafe.Pointer(&context)))
