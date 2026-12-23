@@ -9,3 +9,6 @@ import (
 
 // code gives fx p's code for the OpenGL and WebGL 2 renderer (glslCode).
 func code(p *shaderir.Program, fx *scene.Effect) ([]int, int) { return glslCode(p, fx) }
+
+// waitCode returns at once: code leaves nothing compiling.
+func waitCode(*Shader) {}

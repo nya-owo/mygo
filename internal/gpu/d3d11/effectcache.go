@@ -38,6 +38,11 @@ func PrecompileEffect(src string) {
 	})
 }
 
+// WaitEffect returns once the code PrecompileEffect was given src for is
+// compiled, or read from the disk, compiling it itself if no goroutine has
+// begun to.
+func WaitEffect(src string) { effects.entry(src).run() }
+
 // WaitPrecompiles waits for the goroutines PrecompileEffect started,
 // which allocate as they compile and write the cache, for tests counting
 // what the program allocates (testing.AllocsPerRun counts every

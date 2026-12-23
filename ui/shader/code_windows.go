@@ -1,6 +1,8 @@
 package shader
 
 import (
+	"math"
+
 	"github.com/egoist/mygo/internal/gpu/d3d11"
 	"github.com/egoist/mygo/internal/scene"
 	"github.com/egoist/mygo/internal/shader"
@@ -35,4 +37,18 @@ float4 effect(float2 p, Effect e) {
 `
 	d3d11.PrecompileEffect(fx.HLSL.Source)
 	return hlsl.UniformLanes(p)
+}
+
+// waitCode returns once the code code started compiling is, and the driver
+// has made its own of it.
+func waitCode(s *Shader) {
+	d3d11.WaitEffect(s.fx.HLSL.Source)
+	if s.kind != fragment || s.backdrop {
+		return // drawn with content, or a backdrop, there is none of here
+	}
+	const side = 8
+	words := make([]uint32, s.words)
+	words[scaleWord-2], words[scaleWord-1], words[scaleWord] = math.Float32bits(side), math.Float32bits(side), math.Float32bits(1)
+	d3d11.WarmDriver(&scene.Scene{Width: side, Height: side, Ops: []scene.Op{{Kind: scene.OpEffect, Rect: scene.Rect{W: side, H: side}}},
+		Effects: []scene.EffectOp{{Effect: s.fx, Uniforms: words}}})
 }

@@ -47,6 +47,17 @@ func TestEffectCache(t *testing.T) {
 	}
 }
 
+// TestWaitEffect checks that the code PrecompileEffect compiles is there once
+// WaitEffect returns, for a draw not to wait for it.
+func TestWaitEffect(t *testing.T) {
+	src := testEffect + "// TestWaitEffect\n"
+	PrecompileEffect(src)
+	WaitEffect(src)
+	if e := effects.entry(src); len(e.code) == 0 {
+		t.Fatalf("no code: %v", e.err)
+	}
+}
+
 // TestTrimEffectCache checks that the cache removes the files least
 // recently used beyond its size.
 func TestTrimEffectCache(t *testing.T) {

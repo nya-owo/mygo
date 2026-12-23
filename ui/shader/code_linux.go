@@ -40,3 +40,6 @@ func code(p *shaderir.Program, fx *scene.Effect) ([]int, int) {
 	}
 	return spirv.UniformLanes(p)
 }
+
+// waitCode returns at once: code leaves nothing compiling.
+func waitCode(*Shader) {}

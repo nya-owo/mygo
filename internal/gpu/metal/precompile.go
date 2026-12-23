@@ -44,6 +44,16 @@ func PrecompileShader(src string) {
 	})
 }
 
+// WaitShader returns once what PrecompileShader was given src for is made.
+func WaitShader(src string) {
+	shaders.mu.Lock()
+	e := shaders.byKey[src]
+	shaders.mu.Unlock()
+	if e != nil {
+		<-e.done
+	}
+}
+
 // WaitPrecompiles waits for the goroutines PrecompileShader started,
 // which allocate as they make libraries and pipelines, for tests counting
 // what the program allocates (testing.AllocsPerRun counts every

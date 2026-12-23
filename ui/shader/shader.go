@@ -230,6 +230,13 @@ func MustCompile(src string) *Shader {
 	return s
 }
 
+// Wait returns once the code the GPU draws s with is compiled, which
+// Compile starts on a goroutine of its own and which the first draw waits
+// for otherwise: up to a second or so each, the first time an app runs with
+// a shader, and a file read after. An app with several shaders to have ready
+// calls it off the main thread, and draws with s once it returns.
+func (s *Shader) Wait() { waitCode(s) }
+
 // Options are what a shader draws with.
 type Options struct {
 	// Uniforms are the values of the shader's uniform variables, by name:

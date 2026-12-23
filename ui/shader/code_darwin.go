@@ -34,3 +34,6 @@ float4 shaderMain(constant Uniforms& uniforms, texture2d<float> T0, texture2d<fl
 	metal.PrecompileShader(fx.Metal.Source)
 	return msl.UniformLanes(p)
 }
+
+// waitCode returns once the code code started compiling is.
+func waitCode(s *Shader) { metal.WaitShader(s.fx.Metal.Source) }

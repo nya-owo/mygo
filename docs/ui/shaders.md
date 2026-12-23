@@ -337,6 +337,13 @@ goroutine of its own so package-level shaders are ready before the first
 frame, and both platforms (and Mesa on Linux) cache compiled pipelines on
 disk for later launches.
 
+The first time an app runs with a shader, that compilation can take a
+tenth of a second to more than one, and a first draw that comes earlier
+waits for it. `Wait` returns once it is done, on Windows with the graphics
+driver's own compilation too: an app with several shaders
+to show has them ready one after another on a goroutine, waiting for each,
+and draws with each once it is.
+
 A shader costs little to draw on a GPU, whatever it computes per pixel;
 on the CPU (the software renderer and `ui.Tester`) it runs interpreted, a
 few microseconds a pixel: seconds for a window. A shader covering much of
