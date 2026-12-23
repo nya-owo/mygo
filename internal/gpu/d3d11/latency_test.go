@@ -169,6 +169,52 @@ func TestUnchangedFrameWaitsForRefresh(t *testing.T) {
 	}
 }
 
+// TestStillFramesKeepTheDisplaysRate checks that the first frames that change
+// nothing wait no longer than one presented does, for what moves again to show
+// at the display's rate, and that those that go on wait a 60 Hz refresh, until
+// a frame presents.
+func TestStillFramesKeepTheDisplaysRate(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	defer func(f func(_, _ time.Duration)) { awaitRefresh = f }(awaitRefresh)
+	least := make(chan time.Duration, 1)
+	awaitRefresh = func(l, _ time.Duration) { least <- l }
+
+	s := gputest.NewChanging(1).Scene()
+	r, err := New(hiddenWindow(t, s.Width, s.Height))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	defer r.Release()
+	posted := make(chan func(), 4)
+	r.SetPost(func(f func()) { posted <- f })
+	r.cost.estimate = time.Hour // frames that go through the frame latency object
+	r.cost.period = 6 * time.Millisecond
+	present := func() {
+		if err := r.Render(s); err != nil {
+			t.Fatal(err)
+		}
+		for r.pending {
+			wait.For(t, "the frame's present", posted)()
+		}
+	}
+	skip := func(want time.Duration) {
+		t.Helper()
+		r.SkipFrame()
+		if got := wait.For(t, "the wait", least); got != want {
+			t.Fatalf("waits %v, want %v", got, want)
+		}
+		wait.For(t, "the refresh's end", posted)()
+	}
+	r.still = stillFrames // a frame presented starts the count again
+	present()
+	for range stillFrames {
+		skip(3 * time.Millisecond)
+	}
+	skip(minRefresh)
+	skip(minRefresh)
+}
+
 // TestSkippedFrameWaitsForRefresh checks that a frame the toolkit did not
 // render, as it changed nothing, has the next wait for the display's
 // refresh (SkipFrame) as a frame rendered that changed nothing does

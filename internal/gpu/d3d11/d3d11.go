@@ -357,9 +357,12 @@ type Renderer struct {
 	// post, presentLater, and failed is why that failed; wake is what Ready
 	// was given meanwhile, or while refreshing tells that a frame that
 	// changed nothing waits for the display's next refresh (waitRefresh).
-	lat          latency
-	pending      bool
-	refreshing   bool
+	lat        latency
+	pending    bool
+	refreshing bool
+	// still counts the frames that changed nothing since one presented, up
+	// to stillFrames (waitRefresh).
+	still        int
 	post         func(func())
 	presentLater func()
 	// refreshedLater posts refreshed (awaitDisplay), once refresher, whose
@@ -2031,6 +2034,9 @@ func (r *Renderer) waitShown() {
 const (
 	minRefresh = time.Second / 60
 	maxRefresh = 4 * minRefresh
+	// stillFrames is how many frames that changed nothing follow the
+	// display's own rate before those that go on change to minRefresh.
+	stillFrames = 12
 )
 
 // waitRefresh has the frame following one that changed nothing, which
@@ -2038,7 +2044,19 @@ const (
 // frame presented would (Ready), a thread waiting for it meanwhile:
 // otherwise frames that change nothing, as an animation's moving less than
 // a pixel, follow each other as fast as the main thread draws them.
+//
+// The first ones wait no longer than a frame presented would: an animation
+// starting or ending, or a slow drag, changes something in one frame and
+// nothing in the next, and a display faster than 60 Hz would show the change
+// after late. Only those that go on, stillFrames in a row, wait minRefresh.
 func (r *Renderer) waitRefresh() {
+	if r.still < stillFrames {
+		if !r.refreshing {
+			r.still++
+		}
+		r.waitComposed()
+		return
+	}
 	r.awaitDisplay(minRefresh, maxRefresh)
 }
 
@@ -2177,6 +2195,7 @@ func (r *Renderer) awaitDrawn() bool {
 // screen has room for it: what the frame drew, when it drew in part, and
 // DXGI the rest of the last frame.
 func (r *Renderer) present(sync uintptr) error {
+	r.still = 0
 	r.lat.take()
 	if r.presentFlags(sync)&presentDoNotWait != 0 {
 		return r.showSoon(sync)
