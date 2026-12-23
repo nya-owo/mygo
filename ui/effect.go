@@ -670,6 +670,7 @@ func (p *Painter) paintLayer(id nodeID, st *effectState, x, y float32) (inLayer 
 		// window's first emoji or its subpixel ones (ClearType), size an
 		// empty atlas anew (System.alloc), which moves no glyph painted.
 		st.atlases = [2]uint64{e.text.MaskAtlas.Generation(), e.text.ColorAtlas.Generation()}
+		e.layerAtlases = append(e.layerAtlases, &st.atlases)
 		e.stats.Layers++
 	}
 	if st.fx != nil {

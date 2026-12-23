@@ -216,6 +216,9 @@ type engine struct {
 	// textGen is the text system's atlas generations prev was painted
 	// with: glyphs of another refer to other places in the atlases.
 	textGen [2]uint64
+	// layerAtlases are where the layers painted in this paint hold the
+	// atlas generations they were painted with.
+	layerAtlases []*[2]uint64
 	// textVer is the versions of the atlases when prev was painted: the
 	// masks a frame draws for the first time are in their transient room,
 	// which another window's frame may since have drawn over (#750).
