@@ -10,6 +10,7 @@ package device
 import (
 	"fmt"
 	"os"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 )
@@ -18,7 +19,13 @@ var procD3D11CreateDevice = syscall.NewLazyDLL(SystemDir() + `\d3d11.dll`).NewPr
 
 // BitBltPresentation reports whether opaque native windows should use the
 // DXGI bitblt model to work around display driver bugs in flip presentation.
-func BitBltPresentation() bool { return os.Getenv("MYGO_D3D_COMPAT") == "1" }
+var forceBitBlt atomic.Bool
+
+// EnableBitBltPresentation opts this process into compatibility presentation.
+// Do not set an environment variable that would leak to child processes.
+func EnableBitBltPresentation() { forceBitBlt.Store(true) }
+
+func BitBltPresentation() bool { return forceBitBlt.Load() || os.Getenv("MYGO_D3D_COMPAT") == "1" }
 
 // SystemDir returns the system directory, which system DLLs load from,
 // never from the application directory or the search path.
