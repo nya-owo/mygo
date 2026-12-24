@@ -158,6 +158,10 @@ func (h *windowHost) waitDisplay(at time.Time) bool {
 			if p, ok := h.conn.Surface.(platform.PacedSurface); ok {
 				h.frameAt = d.at
 				p.FrameNow()
+				// A window hidden meanwhile drew none (Windows'): the
+				// frame after it shows again is not of this time, which
+				// would hold what starts moving for as long as it hid.
+				h.frameAt = time.Time{}
 			}
 		}
 		d.wake = func() { h.conn.Post(d.ready) }
