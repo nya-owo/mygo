@@ -438,9 +438,11 @@ type Renderer struct {
 	// did.
 	idle, idleAll bool
 	// spare and restoring are what trimImages and restoreImages gather,
-	// kept from one time to the next.
+	// kept from one time to the next, and looked the canvases restoreImages
+	// went through.
 	spare     []spareImage
 	restoring []*scene.Image
+	looked    map[*scene.Image]bool
 	// canvases are the textures canvases are drawn into, and drawing the
 	// render target drawn into now: the back buffer's, or a canvas's.
 	canvases map[uint64]*canvasTexture
@@ -1002,12 +1004,16 @@ func (r *Renderer) syncAtlas(t *texture, a *scene.Atlas, format uint32) error {
 func (r *Renderer) restoreImages(s *scene.Scene) {
 	r.restoring = r.restoring[:0]
 	r.toRestore(s)
+	clear(r.looked)
 	if len(r.restoring) > 0 {
 		scene.RestoreAll(r.restoring)
 		clear(r.restoring)
 	}
 }
 
+// toRestore gathers in r.restoring the images restoreImages makes again. It
+// goes through a canvas once: two may show each other, as those of a drawing
+// that scrolls by, each drawn from the other in turn, do.
 func (r *Renderer) toRestore(s *scene.Scene) {
 	area := scene.Rect{W: float32(s.Width), H: float32(s.Height)}
 	for i := range s.Ops {
@@ -1017,7 +1023,11 @@ func (r *Renderer) toRestore(s *scene.Scene) {
 			continue
 		}
 		if img.Scene != nil {
-			if t := r.canvases[img.ID()]; t == nil || t.tex == 0 || t.ver != img.Version() {
+			if t := r.canvases[img.ID()]; (t == nil || t.tex == 0 || t.ver != img.Version()) && !r.looked[img] {
+				if r.looked == nil {
+					r.looked = map[*scene.Image]bool{}
+				}
+				r.looked[img] = true
 				r.toRestore(img.Scene)
 			}
 			continue
