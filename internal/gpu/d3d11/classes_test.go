@@ -184,6 +184,22 @@ func TestFrameCostFits(t *testing.T) {
 	}
 }
 
+// TestFastDisplayBuildsAhead checks that frames build ahead on a display that
+// refreshes fast, however little they cost: what is left of its refresh once the
+// window manager composed is too short for them.
+func TestFastDisplayBuildsAhead(t *testing.T) {
+	for _, c := range []struct {
+		hz   int
+		late bool
+	}{{60, true}, {75, true}, {120, false}, {144, false}, {180, false}, {240, false}} {
+		cost := frameCost{period: time.Second / time.Duration(c.hz)}
+		cost.add(time.Millisecond)
+		if cost.fits() != c.late {
+			t.Errorf("at %d Hz, a frame of 1 ms builds late: %v, want %v", c.hz, cost.fits(), c.late)
+		}
+	}
+}
+
 // TestFrameCostWithoutReady checks that a frame no Ready started, as a resize's
 // drawn at once, counts no main-thread time: counted from the last frame Ready
 // started, a drag of seconds would have frames build ahead long after it.

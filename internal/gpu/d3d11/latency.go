@@ -27,7 +27,8 @@ import (
 // the screen has room, and present at once, with sync interval 0, to show at its
 // next composition: none queues, and input shows about a refresh sooner. Heavier
 // frames build ahead, as the one the GPU draws meanwhile leaves the main thread
-// free to build the next: they keep the display's pace, a refresh later.
+// free to build the next: they keep the display's pace, a refresh later. So do
+// all frames on a display that refreshes fast (lateRefresh).
 
 // frameCost estimates what a frame costs from when it may start to when the GPU
 // has drawn it, by the time the main thread took to draw it and the GPU's
@@ -55,15 +56,24 @@ type frameQuery struct {
 
 // A frame that takes more of a refresh than fitShare may miss it when building
 // late; its estimate fades by costFade a frame.
+//
+// On a display whose refresh is shorter than lateRefresh, none builds late.
+// DwmFlush returns some way into the refresh, and the window manager takes what
+// it composes some way before its end: at 180 Hz, 2.2 ms of the 5.6 were left
+// between the two, which frames of 2 to 4 ms missed every fourth time, each
+// showing the last one twice and then moving twice as far. Building ahead, the
+// refresh it costs is short there.
 const (
-	fitShare = 3.0 / 4
-	costFade = 0.95
+	fitShare    = 3.0 / 4
+	costFade    = 0.95
+	lateRefresh = 10 * time.Millisecond
 )
 
 // fits reports whether frames take little enough of a refresh to build once the
 // screen has room for them.
 func (c *frameCost) fits() bool {
-	return float64(c.estimate) < fitShare*float64(c.refreshPeriod())
+	p := c.refreshPeriod()
+	return p >= lateRefresh && float64(c.estimate) < fitShare*float64(p)
 }
 
 // refreshPeriod returns the display's refresh period, a 60 Hz one when it is not

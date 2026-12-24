@@ -357,6 +357,8 @@ type windowHost struct {
 	// the last frame mapped (frameTime).
 	frameClock0              float64
 	frameOrigin, lastFrameAt time.Time
+	// steps times the frames of a surface that gives no such time.
+	steps frameSteps
 	// lastPresent is when the last frame was presented, and idleTimer
 	// runs idle once frames stop, at idleAt when idleArmed.
 	lastPresent time.Time
@@ -652,6 +654,7 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
 			return true
 		}
 		h.drawsNow()
+		follows := ev.Paced || !h.frameAt.IsZero()
 		if !h.frameAt.IsZero() {
 			// Drawn once the display could take it (waitDisplay): at the
 			// time it asked for the frame. One held as well draws at the
@@ -663,6 +666,9 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
 			return false
 		}
 		h.held, h.inputDue = false, false
+		if ev.FrameTime == 0 {
+			at = h.stepTime(at, follows)
+		}
 		h.framing = true
 		defer func() { h.framing = false }()
 		h.size()
