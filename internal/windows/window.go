@@ -202,6 +202,8 @@ type window struct {
 	// flyout for another app's window, which draws the window inactive
 	// though the flyout still shows (keepsActive).
 	flyoutLeft bool
+	// keepActive is SetActiveAppearance's.
+	keepActive bool
 }
 
 func (b *Backend) NewWindow(o *platform.WindowOptions, h platform.WindowHandler) (platform.Window, error) {
@@ -772,8 +774,9 @@ func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
 		return 0, true
 	}
 	if m == wmNCActivate && wp == 0 && w.keepsActive() {
-		// Its flyout takes the activation: the frame and the material
-		// stay active, as the window's own menus and popovers keep them.
+		// Its flyout takes the activation, or SetActiveAppearance keeps it:
+		// the frame and the material stay active, as the window's own menus
+		// and popovers keep them.
 		if r, ok := w.menuBarMessage(m, 1, lp); ok {
 			return r, true
 		}
@@ -1911,9 +1914,24 @@ func backdropFor(material string) int32 {
 	return backdropMica
 }
 
-// SetActiveAppearance does nothing: Windows has no way to draw a window
-// that is not active as one that is.
-func (w *window) SetActiveAppearance(bool) {}
+// SetActiveAppearance frames the window active whether it is or not
+// (keepsActive): DWM draws the material of a window framed inactive as a
+// solid fill.
+func (w *window) SetActiveAppearance(v bool) {
+	if w.keepActive == v {
+		return
+	}
+	w.keepActive = v
+	on := w.active || w.keepsActive()
+	active := uintptr(0)
+	if on {
+		active = 1
+	}
+	procSendMessageW.Call(w.hwnd, wmNCActivate, active, 0)
+	if w.caption != nil {
+		w.caption.activate(on)
+	}
+}
 
 // SetWindowButtonsTheme draws the controls of a hidden title bar for a
 // "light" or "dark" background, whatever the app's appearance; "system"
