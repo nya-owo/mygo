@@ -436,6 +436,9 @@ func (d *sharedDevice) free() {
 func (r *Renderer) useDevice(d *sharedDevice) {
 	r.dev = d
 	r.device, r.ctx, r.ctx1, r.factory, r.warp = d.device, d.ctx, d.ctx1, d.factory, d.warp
+	if r.bitblt {
+		r.ctx1 = 0 // this renderer's alone: others on the device draw in part
+	}
 	r.maxTexture = 8192
 	if r.device != 0 && uint32(call(r.device, devGetFeatureLevel)) >= 0xb000 { // 11_0
 		r.maxTexture = 16384

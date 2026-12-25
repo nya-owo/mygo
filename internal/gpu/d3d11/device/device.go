@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 )
@@ -34,7 +35,15 @@ func SystemDir() string {
 // BitBltPresentation reports whether opaque windows of native UI present by
 // bitblt, into the bitmap DWM keeps of a window, rather than flip: some
 // display drivers garble the colors of the flip model (nya-owo/cloudy#306).
-func BitBltPresentation() bool { return os.Getenv("MYGO_D3D_COMPAT") == "1" }
+// MYGO_D3D_COMPAT=1 asks for it, or the app (EnableBitBltPresentation).
+func BitBltPresentation() bool { return bitBlt.Load() || os.Getenv("MYGO_D3D_COMPAT") == "1" }
+
+var bitBlt atomic.Bool
+
+// EnableBitBltPresentation has the windows made from now on present by
+// bitblt, in this process alone, where the variable would pass to the
+// processes it starts.
+func EnableBitBltPresentation() { bitBlt.Store(true) }
 
 // New creates a Direct3D 11 device and its immediate context, on the GPU
 // or, when there is none, with Windows' software rasterizer (WARP), which

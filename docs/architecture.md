@@ -5341,7 +5341,13 @@ closed window is retained.
     resize's, counts none, its main thread's time not known), build once it composed the last
     (`DwmFlush`) and there is room, and present with sync interval 0, to show at
     its next composition. Heavier frames build ahead and present with sync
-    interval 1, which keeps them at the display's pace a refresh later. A frame of a new size is
+    interval 1, which keeps them at the display's pace a refresh later. With
+    `MYGO_D3D_COMPAT=1`, or `ui.EnableD3DCompatibility` before the app makes
+    its windows, a window's swap chain presents by bitblt instead, into the
+    redirection bitmap the window then keeps (without its material), for
+    drivers and overlays that garble what flips: it has one buffer, resized
+    with the window, no frame latency object, and draws every frame whole,
+    as an overlay may leave pixels in the buffer. A frame of a new size is
     presented at once (sync interval 0), not after the frame queued
     before it, and waits until DWM shows it (`DwmFlush`), so a live
     resize shows no stretched frames: the window takes its next size
