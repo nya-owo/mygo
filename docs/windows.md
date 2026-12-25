@@ -301,10 +301,11 @@ Other properties:
   but those on parts of it (see
   [click-through windows](#click-through-windows)).
 - `SetActiveAppearance(true)` keeps the window drawn as active while
-  another app is in front (macOS), so that the clear Liquid Glass
-  (`VibrancyGlassClear`) of a panel floating over it stays clear. It uses a
-  private AppKit call, which a later macOS may drop: apps for the Mac App
-  Store should leave it off. Its material stays active then as well, and
+  another app is in front (macOS, Windows), so that the clear Liquid Glass
+  (`VibrancyGlassClear`) of a panel floating over it stays clear, and
+  Windows 11 goes on drawing Mica and Acrylic rather than a solid fill. On
+  macOS it uses a private AppKit call, which a later version may drop: apps
+  for the Mac App Store should leave it off. Its material stays active then as well, and
   its pages and native UI too, on every platform (see
   [inactive windows](#active-and-inactive-windows)).
 - `SetWindowButtonsTheme(mygo.ThemeDark)` draws the window buttons of a

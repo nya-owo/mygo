@@ -190,7 +190,7 @@ inner := max(win.CornerRadius()-8, 0) // a card 8 DIPs in from the edges
 - `SetVisibleOnAllWorkspaces` 在每个 Space 或虚拟桌面上显示它（macOS、Linux）；在 macOS 上还会像浮层一样显示在全屏的其他应用之上，即使设置了 `DisableFullScreen`，只要应用是辅助应用（`ActivationPolicyAccessory`、`App.Dock.Hide`）：macOS 在那里不显示常规应用的窗口，只显示[面板](#面板)。
 - `SetContentProtection(true)` 让它不出现在截图和屏幕录制中。
 - `SetIgnoreMouseEvents(true)` 让点击穿透到它背后的内容，`IgnoresMouseEvents` 读回这一状态，`SetInputRegion` 则除其某些部分上的点击外全部放行（见[点击穿透窗口](#点击穿透窗口)）。
-- `SetActiveAppearance(true)` 在另一个应用位于前面时仍把窗口绘制为活动状态（macOS），使浮在它上面的面板所用的清透 Liquid Glass（`VibrancyGlassClear`）保持清透。它使用一个私有的 AppKit 调用，之后的 macOS 可能会移除它：面向 Mac App Store 的应用应让它保持关闭。此时其材质、页面和原生 UI 也都保持活动，在每个平台上都是如此（见[活动与非活动窗口](#活动与非活动窗口)）。
+- `SetActiveAppearance(true)` 在另一个应用位于前面时仍把窗口绘制为活动状态（macOS、Windows），使浮在它上面的面板所用的清透 Liquid Glass（`VibrancyGlassClear`）保持清透，Windows 11 也继续绘制 Mica 和 Acrylic，而不是纯色填充。在 macOS 上它使用一个私有的 AppKit 调用，之后的 macOS 可能会移除它：面向 Mac App Store 的应用应让它保持关闭。此时其材质、页面和原生 UI 也都保持活动，在每个平台上都是如此（见[活动与非活动窗口](#活动与非活动窗口)）。
 - `SetWindowButtonsTheme(mygo.ThemeDark)` 在浅色应用中，把隐藏式标题栏的窗口按钮按深色背景绘制，就像它们位于页面顶部的深色视图之上；浅色背景则用 `ThemeLight`；`ThemeSystem` 再次跟随应用。页面和菜单保持应用的外观（Windows；macOS 和 Linux 的按钮保持应用的外观）。
 - `SetProgressBar` 在任务栏按钮（Windows）、Dock 图标（macOS）或启动器条目（支持它的 Linux 坞）上显示任务进度：
 

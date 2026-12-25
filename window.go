@@ -1534,10 +1534,12 @@ func (w *Window) SetInputRegion(rects []Rectangle) {
 }
 
 // SetActiveAppearance keeps the window drawn as active, the key window of
-// the app in front, while it is not (macOS): its controls and material keep
-// their active look, as the clear Liquid Glass (VibrancyGlassClear) stays
-// clear in a panel floating over another app, which never is active and
-// whose glass the system would frost. It uses AppKit's private
+// the app in front, while it is not (macOS, Windows): its controls and
+// material keep their active look, as the clear Liquid Glass
+// (VibrancyGlassClear) stays clear in a panel floating over another app,
+// which never is active and whose glass the system would frost, and as
+// Acrylic and Mica stay, which Windows 11 draws as a solid fill in a window
+// that is not active. On macOS it uses AppKit's private
 // _setForceMainAppearance:, which a later macOS may drop: the window then
 // looks as any other, but for its NSVisualEffectView material. Apps for
 // the Mac App Store should not call it. On every platform, its pages and
