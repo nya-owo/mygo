@@ -143,7 +143,7 @@ hud := mygo.NewWindow(mygo.WindowOptions{
 	Height:       64,
 	Content:      ui.View(view), // root transparent when c.Vibrancy().Get()
 })
-hud.SetActiveAppearance(true) // stays clear over the app in front (macOS)
+hud.SetActiveAppearance(true) // stays clear over the app in front (macOS, Windows)
 ```
 
 `VibrancyTint` (or `hud.SetVibrancyTint(...)`) tints that glass by its

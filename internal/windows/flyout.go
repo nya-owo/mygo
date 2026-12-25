@@ -188,9 +188,10 @@ func (w *window) ownsFocusableFlyout() bool {
 
 // keepsActive reports whether the window draws its frame active though
 // it is not the active window: while its focusable flyout is, which
-// Windows activates as a window of its own.
+// Windows activates as a window of its own, or as SetActiveAppearance
+// keeps it.
 func (w *window) keepsActive() bool {
-	return w.opts.Flyout == nil && !w.flyoutLeft && w.ownsFocusableFlyout()
+	return w.opts.Flyout == nil && (w.keepActive || !w.flyoutLeft && w.ownsFocusableFlyout())
 }
 
 // ownersInactive draws the windows that own the flyout inactive as the

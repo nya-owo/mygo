@@ -102,7 +102,7 @@ hud := mygo.NewWindow(mygo.WindowOptions{
 	Height:       64,
 	Content:      ui.View(view), // root transparent when c.Vibrancy().Get()
 })
-hud.SetActiveAppearance(true) // stays clear over the app in front (macOS)
+hud.SetActiveAppearance(true) // stays clear over the app in front (macOS, Windows)
 ```
 
 `VibrancyTint`（或 `hud.SetVibrancyTint(...)`）按其 alpha 为这种玻璃着色（`"light-dark(rgba(0, 122, 255, 0.2), rgba(255, 159, 10, 0.2))"`），其他材质和平台会忽略它。macOS 26 之前，它们回退为浮层/HUD 的活力效果；在 Windows 11 上回退为 Acrylic；Linux 上没有材质（`c.Vibrancy().Get()` 为 false）。要在所有平台上于你自己窗口的内容之上使用 Liquid Glass，见 [glass 插件](../plugins/glass.md)。
