@@ -91,6 +91,51 @@ func TestNowPlaying(t *testing.T) {
 	}
 }
 
+func TestNowPlayingTrackAndPlaylistSelection(t *testing.T) {
+	defer NowPlaying.Clear()
+	var selectedTrack, selectedPlaylist string
+	offTrack := NowPlaying.OnTrackSelected(func(id string) { selectedTrack = id })
+	defer offTrack()
+	offPlaylist := NowPlaying.OnPlaylistActivated(func(id string) { selectedPlaylist = id })
+	defer offPlaylist()
+	tracks := []NowPlayingTrack{{ID: "/org/mygo/track/1", Title: "Spring"}}
+	playlists := []NowPlayingPlaylist{{ID: "/org/mygo/playlist/1", Name: "Classical"}}
+	sets := onMainValue(func() int { return fb.NowPlayingSets })
+	NowPlaying.Set(NowPlayingInfo{
+		Title: "Spring", Artwork: []byte("cover"), Duration: time.Minute, Position: 15 * time.Second, State: PlaybackPaused,
+		Lyrics: "First line\nSecond line", TrackID: tracks[0].ID,
+		Tracks: tracks, Playlists: playlists, ActivePlaylistID: playlists[0].ID,
+	})
+	got := shownNowPlaying(t, sets+1)
+	if got.Lyrics != "First line\nSecond line" || got.TrackID != tracks[0].ID ||
+		len(got.Tracks) != 1 || len(got.Playlists) != 1 || got.ActivePlaylistID != playlists[0].ID {
+		t.Fatalf("shown lists = %+v", got)
+	}
+	tracks[0].Title = "changed"
+	playlists[0].Name = "changed"
+	info, _ := NowPlaying.Info()
+	if info.Tracks[0].Title != "Spring" || info.Playlists[0].Name != "Classical" {
+		t.Fatalf("NowPlaying kept caller-owned list storage: %+v", info)
+	}
+	NowPlaying.SetQueue([]NowPlayingTrack{{ID: "/org/mygo/track/2", Title: "Summer"}}, "/org/mygo/track/2", "New lyrics")
+	NowPlaying.SetPlaylists([]NowPlayingPlaylist{{ID: "/org/mygo/playlist/2", Name: "Baroque"}}, "/org/mygo/playlist/2")
+	info, _ = NowPlaying.Info()
+	if info.Title != "Spring" || string(info.Artwork) != "cover" || info.State != PlaybackPaused ||
+		info.Position != 15*time.Second || info.Duration != time.Minute || info.TrackID != "/org/mygo/track/2" ||
+		info.Lyrics != "New lyrics" || info.Playlists[0].Name != "Baroque" || info.ActivePlaylistID != "/org/mygo/playlist/2" {
+		t.Fatalf("context updates changed track or lost metadata: %+v", info)
+	}
+	onMain(func() {
+		fb.EmitNowPlayingTrackSelected("/org/mygo/track/2")
+		fb.EmitNowPlayingTrackSelected("/org/mygo/track/1")
+		fb.EmitNowPlayingPlaylistActivated("/org/mygo/playlist/2")
+		fb.EmitNowPlayingPlaylistActivated("/org/mygo/playlist/1")
+	})
+	if selectedTrack != "/org/mygo/track/2" || selectedPlaylist != "/org/mygo/playlist/2" {
+		t.Errorf("selected track %q and playlist %q", selectedTrack, selectedPlaylist)
+	}
+}
+
 // Control drives audio's players, and hears of their ends.
 var (
 	_ MediaPlayer                       = (*audio.Player)(nil)

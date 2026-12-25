@@ -1125,6 +1125,9 @@ func (n nowPlaying) Set(info *platform.NowPlayingInfo) {
 	defer n.b.mu.Unlock()
 	if info != nil {
 		c := *info
+		c.Artwork = slices.Clone(info.Artwork)
+		c.Tracks = slices.Clone(info.Tracks)
+		c.Playlists = slices.Clone(info.Playlists)
 		info = &c
 	}
 	n.b.Playing = info
@@ -1135,6 +1138,16 @@ func (n nowPlaying) Set(info *platform.NowPlayingInfo) {
 // media controls.
 func (b *Backend) EmitMediaCommand(cmd platform.MediaCommand, position time.Duration) {
 	b.h.MediaCommand(cmd, position)
+}
+
+// EmitNowPlayingTrackSelected simulates selecting a track from MPRIS.
+func (b *Backend) EmitNowPlayingTrackSelected(id string) {
+	b.h.NowPlayingTrackSelected(id)
+}
+
+// EmitNowPlayingPlaylistActivated simulates activating an MPRIS playlist.
+func (b *Backend) EmitNowPlayingPlaylistActivated(id string) {
+	b.h.NowPlayingPlaylistActivated(id)
 }
 
 type network struct{ b *Backend }

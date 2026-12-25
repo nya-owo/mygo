@@ -7,6 +7,7 @@ import (
 	"hash/fnv"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -41,10 +42,12 @@ func (n nowPlaying) Set(info *platform.NowPlayingInfo) {
 }
 
 const (
-	mprisPath    = "/org/mpris/MediaPlayer2"
-	mprisRoot    = "org.mpris.MediaPlayer2"
-	mprisPlayer  = "org.mpris.MediaPlayer2.Player"
-	mprisNoTrack = "/org/mpris/MediaPlayer2/TrackList/NoTrack"
+	mprisPath      = "/org/mpris/MediaPlayer2"
+	mprisRoot      = "org.mpris.MediaPlayer2"
+	mprisPlayer    = "org.mpris.MediaPlayer2.Player"
+	mprisTrackList = "org.mpris.MediaPlayer2.TrackList"
+	mprisPlaylists = "org.mpris.MediaPlayer2.Playlists"
+	mprisNoTrack   = "/org/mpris/MediaPlayer2/TrackList/NoTrack"
 )
 
 const mprisXML = `<node>
@@ -84,6 +87,26 @@ const mprisXML = `<node>
     <property name="CanSeek" type="b" access="read"/>
     <property name="CanControl" type="b" access="read"/>
   </interface>
+  <interface name="org.mpris.MediaPlayer2.TrackList">
+    <method name="GetTracksMetadata"><arg direction="in" name="TrackIds" type="ao"/><arg direction="out" name="Metadata" type="aa{sv}"/></method>
+    <method name="AddTrack"><arg direction="in" name="Uri" type="s"/><arg direction="in" name="AfterTrack" type="o"/><arg direction="in" name="SetAsCurrent" type="b"/></method>
+    <method name="RemoveTrack"><arg direction="in" name="TrackId" type="o"/></method>
+    <method name="GoTo"><arg direction="in" name="TrackId" type="o"/></method>
+    <signal name="TrackListReplaced"><arg name="Tracks" type="ao"/><arg name="CurrentTrack" type="o"/></signal>
+    <signal name="TrackAdded"><arg name="Metadata" type="a{sv}"/><arg name="AfterTrack" type="o"/></signal>
+    <signal name="TrackRemoved"><arg name="TrackId" type="o"/></signal>
+    <signal name="TrackMetadataChanged"><arg name="TrackId" type="o"/><arg name="Metadata" type="a{sv}"/></signal>
+    <property name="Tracks" type="ao" access="read"/>
+    <property name="CanEditTracks" type="b" access="read"/>
+  </interface>
+  <interface name="org.mpris.MediaPlayer2.Playlists">
+    <method name="ActivatePlaylist"><arg direction="in" name="PlaylistId" type="o"/></method>
+    <method name="GetPlaylists"><arg direction="in" name="Index" type="u"/><arg direction="in" name="MaxCount" type="u"/><arg direction="in" name="Order" type="s"/><arg direction="in" name="ReverseOrder" type="b"/><arg direction="out" name="Playlists" type="a(oss)"/></method>
+    <signal name="PlaylistChanged"><arg name="PlaylistId" type="o"/><arg name="Name" type="s"/><arg name="Icon" type="s"/></signal>
+    <property name="PlaylistCount" type="u" access="read"/>
+    <property name="Orderings" type="as" access="read"/>
+    <property name="ActivePlaylist" type="b(oss)" access="read"/>
+  </interface>
 </node>`
 
 // The player's state, main thread only.
@@ -114,7 +137,11 @@ var (
 	mprisVtable [11]ptr
 	mprisOnce   sync.Once
 	// mprisStrings is the GVariantType of strings, of empty arrays.
-	mprisStrings ptr
+	mprisStrings         ptr
+	mprisObjects         ptr
+	mprisMetadataType    ptr
+	mprisDictEntryType   ptr
+	mprisPlaylistEntries ptr
 )
 
 func bindMPRIS() {
@@ -129,6 +156,10 @@ func bindMPRIS() {
 		mustBind(i, &gDBusMethodInvocationReturnDBusError, "g_dbus_method_invocation_return_dbus_error")
 		mustBind(libGLib, &gVariantGetInt64, "g_variant_get_int64")
 		mprisStrings = gVariantTypeNew(cs("s"))
+		mprisObjects = gVariantTypeNew(cs("o"))
+		mprisMetadataType = gVariantTypeNew(cs("a{sv}"))
+		mprisDictEntryType = gVariantTypeNew(cs("{sv}"))
+		mprisPlaylistEntries = gVariantTypeNew(cs("(oss)"))
 		// Created once: the player is registered once per process.
 		mprisVtable[0] = purego.NewCallback(func(conn, sender, path, iface, method, params, inv, data ptr) {
 			mprisCall(goStr(iface), goStr(method), params, inv)
@@ -152,7 +183,7 @@ func setNowPlaying(b *Backend, info *platform.NowPlayingInfo) {
 			_ = gErr(gerr)
 			return
 		}
-		for _, iface := range []string{mprisRoot, mprisPlayer} {
+		for _, iface := range []string{mprisRoot, mprisPlayer, mprisTrackList, mprisPlaylists} {
 			if gDBusConnectionRegisterObject(conn, cs(mprisPath), gDBusNodeInfoLookupInterface(node, cs(iface)), unsafe.Pointer(&mprisVtable), 0, 0, &gerr) == 0 {
 				_ = gErr(gerr)
 				return
@@ -182,6 +213,34 @@ func setNowPlaying(b *Backend, info *platform.NowPlayingInfo) {
 		return
 	}
 	mprisChanged(mprisPlayer, "PlaybackStatus", "Rate", "Metadata", "CanGoNext", "CanGoPrevious", "CanPlay", "CanPause", "CanSeek")
+	if old == nil || !slices.Equal(old.Tracks, info.Tracks) || old.TrackID != info.TrackID {
+		if old == nil || (len(old.Tracks) == 0) != (len(info.Tracks) == 0) {
+			mprisChanged(mprisRoot, "HasTrackList")
+		}
+		mprisChanged(mprisTrackList, "Tracks", "CanEditTracks")
+		mprisEmit(mprisTrackList, "TrackListReplaced", mprisTracks(), gVariantNewObjectPath(cs(mprisCurrentTrackID())))
+	}
+	var oldPlaylists []platform.NowPlayingPlaylist
+	if old != nil {
+		oldPlaylists = old.Playlists
+	}
+	if old == nil || !slices.Equal(oldPlaylists, info.Playlists) {
+		mprisChanged(mprisPlaylists, "PlaylistCount")
+		for _, playlist := range info.Playlists {
+			if previous, ok := mprisPlaylistIn(oldPlaylists, playlist.ID); !ok || previous != playlist {
+				mprisEmit(mprisPlaylists, "PlaylistChanged",
+					gVariantNewObjectPath(cs(playlist.ID)), gVariantNewString(cs(playlist.Name)), gVariantNewString(cs(playlist.Icon)))
+			}
+		}
+	}
+	if old == nil || old.ActivePlaylistID != info.ActivePlaylistID {
+		mprisChanged(mprisPlaylists, "ActivePlaylist")
+	}
+	if old != nil && old.TrackID == info.TrackID && old.Lyrics != info.Lyrics && validMPRISPath(info.TrackID) {
+		if track, ok := mprisTrack(info.TrackID); ok {
+			mprisEmit(mprisTrackList, "TrackMetadataChanged", gVariantNewObjectPath(cs(info.TrackID)), mprisTrackMetadata(track))
+		}
+	}
 	// Clients advance the position at the rate, and hear only of jumps.
 	if d := info.Position - expected; old != nil && (d > time.Second/2 || d < -time.Second/2) {
 		var gerr ptr
@@ -264,7 +323,46 @@ func mprisTrackID() string {
 	if mpris.info == nil {
 		return mprisNoTrack
 	}
+	if validMPRISPath(mpris.info.TrackID) {
+		return mpris.info.TrackID
+	}
 	return fmt.Sprintf("/org/mygo/track/%d", mpris.track)
+}
+
+func mprisCurrentTrackID() string {
+	if mpris.info == nil || !validMPRISPath(mpris.info.TrackID) {
+		return mprisNoTrack
+	}
+	for _, track := range mpris.info.Tracks {
+		if track.ID == mpris.info.TrackID {
+			return mpris.info.TrackID
+		}
+	}
+	return mprisNoTrack
+}
+
+func validMPRISPath(path string) bool {
+	if path == "/" {
+		return true
+	}
+	if len(path) < 2 || path[0] != '/' || path[len(path)-1] == '/' {
+		return false
+	}
+	componentStart := 1
+	for i := 1; i <= len(path); i++ {
+		if i == len(path) || path[i] == '/' {
+			if i == componentStart {
+				return false
+			}
+			componentStart = i + 1
+			continue
+		}
+		ch := path[i]
+		if !((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 // mprisCan reports whether the player offers cmd.
@@ -276,8 +374,10 @@ func mprisCan(cmd platform.MediaCommand) bool {
 func mprisProperty(iface, prop string) ptr {
 	info := mpris.info
 	switch prop {
-	case "CanQuit", "CanRaise", "HasTrackList":
+	case "CanQuit", "CanRaise":
 		return gVariantNewBoolean(false)
+	case "HasTrackList":
+		return gVariantNewBoolean(info != nil && len(info.Tracks) > 0)
 	case "Identity":
 		return gVariantNewString(cs(appName()))
 	case "DesktopEntry":
@@ -313,34 +413,136 @@ func mprisProperty(iface, prop string) ptr {
 		return gVariantNewBoolean(mprisCan(platform.MediaSeek) && info.Duration > 0)
 	case "CanControl":
 		return gVariantNewBoolean(true)
+	case "Tracks":
+		return mprisTracks()
+	case "CanEditTracks":
+		return gVariantNewBoolean(false)
+	case "PlaylistCount":
+		if info == nil {
+			return gVariantNewUint32(0)
+		}
+		return gVariantNewUint32(uint32(len(info.Playlists)))
+	case "Orderings":
+		user := gVariantNewString(cs("User"))
+		return gVariantNewArray(mprisStrings, unsafe.Pointer(&user), 1)
+	case "ActivePlaylist":
+		return mprisActivePlaylist()
 	}
 	return 0
 }
 
 func mprisMetadata() ptr {
+	if info := mpris.info; info != nil {
+		return mprisTrackMetadata(platform.NowPlayingTrack{
+			ID: mprisTrackID(), Title: info.Title, Artist: info.Artist,
+			Album: info.Album, Duration: info.Duration,
+		})
+	}
+	return mprisTrackMetadata(platform.NowPlayingTrack{ID: mprisNoTrack})
+}
+
+func mprisTrackMetadata(track platform.NowPlayingTrack) ptr {
 	entry := func(key string, v ptr) ptr {
 		return gVariantNewDictEntry(gVariantNewString(cs(key)), gVariantNewVariant(v))
 	}
-	entries := []ptr{entry("mpris:trackid", gVariantNewObjectPath(cs(mprisTrackID())))}
-	if info := mpris.info; info != nil {
-		if info.Title != "" {
-			entries = append(entries, entry("xesam:title", gVariantNewString(cs(info.Title))))
-		}
-		if info.Artist != "" {
-			artist := gVariantNewString(cs(info.Artist))
-			entries = append(entries, entry("xesam:artist", gVariantNewArray(0, unsafe.Pointer(&artist), 1)))
-		}
-		if info.Album != "" {
-			entries = append(entries, entry("xesam:album", gVariantNewString(cs(info.Album))))
-		}
-		if info.Duration > 0 {
-			entries = append(entries, entry("mpris:length", gVariantNewInt64(info.Duration.Microseconds())))
-		}
-		if mpris.art != "" {
-			entries = append(entries, entry("mpris:artUrl", gVariantNewString(cs("file://"+mpris.art))))
-		}
+	trackID := track.ID
+	if !validMPRISPath(trackID) {
+		trackID = mprisNoTrack
+	}
+	entries := []ptr{entry("mpris:trackid", gVariantNewObjectPath(cs(trackID)))}
+	if track.Title != "" {
+		entries = append(entries, entry("xesam:title", gVariantNewString(cs(track.Title))))
+	}
+	if track.Artist != "" {
+		artist := gVariantNewString(cs(track.Artist))
+		entries = append(entries, entry("xesam:artist", gVariantNewArray(0, unsafe.Pointer(&artist), 1)))
+	}
+	if track.Album != "" {
+		entries = append(entries, entry("xesam:album", gVariantNewString(cs(track.Album))))
+	}
+	if track.Duration > 0 {
+		entries = append(entries, entry("mpris:length", gVariantNewInt64(track.Duration.Microseconds())))
+	}
+	if mpris.info != nil && track.ID == mprisTrackID() && mpris.info.Lyrics != "" {
+		entries = append(entries, entry("xesam:asText", gVariantNewString(cs(mpris.info.Lyrics))))
+	}
+	if mpris.info != nil && track.ID == mprisTrackID() && mpris.art != "" {
+		entries = append(entries, entry("mpris:artUrl", gVariantNewString(cs("file://"+mpris.art))))
 	}
 	return gVariantNewArray(0, unsafe.Pointer(&entries[0]), uintptr(len(entries)))
+}
+
+func mprisTracks() ptr {
+	var ids []ptr
+	if mpris.info != nil {
+		for _, track := range mpris.info.Tracks {
+			if validMPRISPath(track.ID) {
+				ids = append(ids, gVariantNewObjectPath(cs(track.ID)))
+			}
+		}
+	}
+	return mprisArray(mprisObjects, ids)
+}
+
+func mprisActivePlaylist() ptr {
+	if mpris.info != nil {
+		for _, playlist := range mpris.info.Playlists {
+			if playlist.ID == mpris.info.ActivePlaylistID && validMPRISPath(playlist.ID) {
+				return tuple(gVariantNewBoolean(true), mprisPlaylistTuple(playlist))
+			}
+		}
+	}
+	return tuple(gVariantNewBoolean(false), tuple(
+		gVariantNewObjectPath(cs("/")), gVariantNewString(cs("")), gVariantNewString(cs("")),
+	))
+}
+
+func mprisPlaylistTuple(playlist platform.NowPlayingPlaylist) ptr {
+	id := playlist.ID
+	if !validMPRISPath(id) {
+		id = "/"
+	}
+	return tuple(gVariantNewObjectPath(cs(id)), gVariantNewString(cs(playlist.Name)), gVariantNewString(cs(playlist.Icon)))
+}
+
+func mprisArray(elementType ptr, values []ptr) ptr {
+	if len(values) == 0 {
+		return gVariantNewArray(elementType, nil, 0)
+	}
+	return gVariantNewArray(elementType, unsafe.Pointer(&values[0]), uintptr(len(values)))
+}
+
+func mprisTrack(id string) (platform.NowPlayingTrack, bool) {
+	if mpris.info == nil {
+		return platform.NowPlayingTrack{}, false
+	}
+	for _, track := range mpris.info.Tracks {
+		if track.ID == id && validMPRISPath(track.ID) {
+			return track, true
+		}
+	}
+	return platform.NowPlayingTrack{}, false
+}
+
+func mprisPlaylist(id string) (platform.NowPlayingPlaylist, bool) {
+	if mpris.info == nil {
+		return platform.NowPlayingPlaylist{}, false
+	}
+	for _, playlist := range mpris.info.Playlists {
+		if playlist.ID == id && validMPRISPath(playlist.ID) {
+			return playlist, true
+		}
+	}
+	return platform.NowPlayingPlaylist{}, false
+}
+
+func mprisPlaylistIn(playlists []platform.NowPlayingPlaylist, id string) (platform.NowPlayingPlaylist, bool) {
+	for _, playlist := range playlists {
+		if playlist.ID == id {
+			return playlist, true
+		}
+	}
+	return platform.NowPlayingPlaylist{}, false
 }
 
 // mprisChanged emits PropertiesChanged with the values of props.
@@ -360,8 +562,105 @@ func mprisChanged(iface string, props ...string) {
 	}
 }
 
+func mprisEmit(iface, signal string, values ...ptr) {
+	var gerr ptr
+	if !gDBusConnectionEmitSignal(mpris.conn, nil, cs(mprisPath), cs(iface), cs(signal), tuple(values...), &gerr) {
+		_ = gErr(gerr)
+	}
+}
+
+func mprisTrackListCall(method string, params, inv ptr) {
+	switch method {
+	case "GetTracksMetadata":
+		ids := gVariantGetChildValue(params, 0)
+		defer gVariantUnref(ids)
+		metadata := make([]ptr, 0, gVariantNChildren(ids))
+		for i, n := uintptr(0), gVariantNChildren(ids); i < n; i++ {
+			child := gVariantGetChildValue(ids, i)
+			id := goStr(gVariantGetString(child, nil))
+			gVariantUnref(child)
+			if track, ok := mprisTrack(id); ok {
+				metadata = append(metadata, mprisTrackMetadata(track))
+			} else {
+				metadata = append(metadata, gVariantNewArray(mprisDictEntryType, nil, 0))
+			}
+		}
+		gDBusMethodInvocationReturnValue(inv, tuple(mprisArray(mprisMetadataType, metadata)))
+	case "GoTo":
+		child := gVariantGetChildValue(params, 0)
+		id := goStr(gVariantGetString(child, nil))
+		gVariantUnref(child)
+		if _, ok := mprisTrack(id); !ok {
+			gDBusMethodInvocationReturnDBusError(inv, cs("org.freedesktop.DBus.Error.InvalidArgs"), cs("unknown track ID"))
+			return
+		}
+		gDBusMethodInvocationReturnValue(inv, 0)
+		theBackend.h.NowPlayingTrackSelected(id)
+	case "AddTrack", "RemoveTrack":
+		gDBusMethodInvocationReturnDBusError(inv, cs("org.freedesktop.DBus.Error.NotSupported"), cs("the player does not edit its track list"))
+	}
+}
+
+func mprisPlaylistsCall(method string, params, inv ptr) {
+	switch method {
+	case "GetPlaylists":
+		indexValue := gVariantGetChildValue(params, 0)
+		index := int(gVariantGetUint32(indexValue))
+		gVariantUnref(indexValue)
+		countValue := gVariantGetChildValue(params, 1)
+		count := int(gVariantGetUint32(countValue))
+		gVariantUnref(countValue)
+		orderValue := gVariantGetChildValue(params, 2)
+		order := goStr(gVariantGetString(orderValue, nil))
+		gVariantUnref(orderValue)
+		reverseValue := gVariantGetChildValue(params, 3)
+		reverse := gVariantGetBoolean(reverseValue)
+		gVariantUnref(reverseValue)
+		if order != "User" {
+			gDBusMethodInvocationReturnDBusError(inv, cs("org.freedesktop.DBus.Error.NotSupported"), cs("the player only supports User ordering"))
+			return
+		}
+		var playlists []platform.NowPlayingPlaylist
+		if mpris.info != nil {
+			playlists = append(playlists, mpris.info.Playlists...)
+		}
+		if reverse {
+			slices.Reverse(playlists)
+		}
+		if index > len(playlists) {
+			index = len(playlists)
+		}
+		end := min(index+count, len(playlists))
+		entries := make([]ptr, 0, end-index)
+		for _, playlist := range playlists[index:end] {
+			if validMPRISPath(playlist.ID) {
+				entries = append(entries, mprisPlaylistTuple(playlist))
+			}
+		}
+		gDBusMethodInvocationReturnValue(inv, tuple(mprisArray(mprisPlaylistEntries, entries)))
+	case "ActivatePlaylist":
+		child := gVariantGetChildValue(params, 0)
+		id := goStr(gVariantGetString(child, nil))
+		gVariantUnref(child)
+		if _, ok := mprisPlaylist(id); !ok {
+			gDBusMethodInvocationReturnDBusError(inv, cs("org.freedesktop.DBus.Error.InvalidArgs"), cs("unknown playlist ID"))
+			return
+		}
+		gDBusMethodInvocationReturnValue(inv, 0)
+		theBackend.h.NowPlayingPlaylistActivated(id)
+	}
+}
+
 // mprisCall answers a method call, reporting the player's commands.
 func mprisCall(iface, method string, params, inv ptr) {
+	if iface == mprisTrackList {
+		mprisTrackListCall(method, params, inv)
+		return
+	}
+	if iface == mprisPlaylists {
+		mprisPlaylistsCall(method, params, inv)
+		return
+	}
 	var cmd platform.MediaCommand
 	var pos time.Duration
 	switch method {
