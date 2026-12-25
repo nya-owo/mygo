@@ -447,6 +447,31 @@ func (t *track) await(now time.Time, frame time.Duration) {
 	}
 }
 
+// showsWith is how long before the window shows a motion may start and still
+// start with it, as that of a page opened right before.
+const showsWith = 100 * time.Millisecond
+
+// movedAway reports whether what moved last at at did out of sight, well before
+// the window came back in sight, or before now if it did not yet: a window may
+// draw a frame as it shows, before it tells that it does.
+func (e *engine) movedAway(at, now time.Time) bool {
+	shown := e.shownAt
+	if e.away {
+		shown = now
+	}
+	return !shown.IsZero() && at.Before(shown.Add(-showsWith))
+}
+
+// await has t wait for the frame at now if that came late (track.await), unless
+// t moved out of sight: it goes where the time puts it then, mostly to its end,
+// rather than show what changed meanwhile as if it changed now.
+func (e *engine) await(t *track, now time.Time) {
+	if e.movedAway(t.at, now) {
+		t.young, t.latch = 0, false
+	}
+	t.await(now, e.lateBy)
+}
+
 // advance moves the values to now, heading for a pending target when its
 // delay is over on the way.
 func (t *track) advance(now time.Time) {

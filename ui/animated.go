@@ -306,6 +306,9 @@ func (x *Animated) moving(on bool) {
 func (x *Animated) step(f Frame) bool {
 	reduce, instant := x.e.reduceMotion, x.e.instant
 	if s := x.seq; s != nil {
+		if x.e.movedAway(s.at, f.Now) {
+			s.young = 0
+		}
 		s.await(f.Now, x.e.lateBy)
 		v, done := s.sample(f.Now)
 		if reduce && !s.options.NonMotion || instant {
@@ -319,7 +322,7 @@ func (x *Animated) step(f Frame) bool {
 		return true
 	}
 	tr := &x.tr
-	tr.await(f.Now, x.e.lateBy)
+	x.e.await(tr, f.Now)
 	tr.advance(f.Now)
 	if reduce && !x.cur.NonMotion || instant {
 		x.settle(float32(tr.goal()[0]), f.Now)

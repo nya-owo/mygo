@@ -413,8 +413,13 @@ type engine struct {
 	// lateFrame after the last, for the motions that just started to wait
 	// for it (track.await), else 0. onScreen says that frames come as a window
 	// shows them, not as a Tester or Recorder asks for them.
-	lateBy    time.Duration
-	onScreen  bool
+	lateBy   time.Duration
+	onScreen bool
+	// away says the window is out of sight, as SurfaceHidden tells, and
+	// shownAt is when it last came back: what moved well before goes where
+	// the time puts it (engine.await).
+	away      bool
+	shownAt   time.Time
 	refresh   time.Duration
 	refreshAt time.Time
 	// ahead says the frame asked for the next already (frameAhead).
