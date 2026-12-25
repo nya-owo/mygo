@@ -201,6 +201,8 @@ func tearingSupported(factory uintptr) bool {
 // presents with tearing.
 func (r *Renderer) swapChainFlags() uint32 {
 	switch {
+	case r.bitblt:
+		return 0
 	case !r.uncapped:
 		return swapChainWaitable
 	case r.tearing:

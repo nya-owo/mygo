@@ -392,6 +392,7 @@ type Renderer struct {
 	// the one that ended last. readingPeriod tells that a goroutine reads
 	// the refresh period.
 	uncapped, tearing  bool
+	bitblt             bool // presents by bitblt (useBitBlt), always paced
 	unpresented        bool
 	heldAt             time.Time
 	refused            int
@@ -485,7 +486,9 @@ type Renderer struct {
 	// finds what changed, and pipelines what the ops draw with; held tells
 	// that the swap chain shows the last frame drawn. part is the part of
 	// the frame drawn, and redrew how much of it was, for FrameInfo;
-	// params is what Present1 is given of part.
+	// params is what Present1 is given of part. Presenting by bitblt, ctx1 is
+	// 0 and every frame draws whole: an overlay that draws into the buffer
+	// (RTSS, a game launcher's) leaves pixels there outside what changed.
 	ctx1      uintptr
 	diff      scene.Differ
 	pipelines gpu.Pipelines
@@ -527,13 +530,18 @@ func New(hwnd uintptr) (*Renderer, error) { return newRenderer(hwnd, false, fals
 // (WS_EX_NOREDIRECTIONBITMAP), its system backdrop, as Mica.
 func NewComposed(hwnd uintptr) (*Renderer, error) { return newRenderer(hwnd, true, false) }
 
+// useBitBlt reports whether a renderer presents by bitblt
+// (device.BitBltPresentation): one for composition always flips.
+func useBitBlt(composed bool) bool { return !composed && device.BitBltPresentation() }
+
 // newRenderer creates a renderer of hwnd, on the device renderers share,
 // or on one of its own when own (ownDevice).
 func newRenderer(hwnd uintptr, composed, own bool) (*Renderer, error) {
 	if hwnd == 0 {
 		return nil, errors.New("d3d11: no window")
 	}
-	r := &Renderer{hwnd: hwnd, composed: composed, uncapped: pacing.Uncapped, images: map[uint64]*texture{}}
+	bitblt := useBitBlt(composed)
+	r := &Renderer{hwnd: hwnd, composed: composed, bitblt: bitblt, uncapped: pacing.Uncapped && !bitblt, images: map[uint64]*texture{}}
 	acquire := acquireDevice
 	if own {
 		acquire = ownDevice
@@ -622,9 +630,26 @@ func (r *Renderer) settleDue() bool {
 	return r.resizing && time.Since(r.resizedAt) >= settleDelay/2
 }
 
+// swapChainDesc describes the swap chain of n buffers of bw×bh pixels. One
+// that presents by bitblt has the one buffer, and what only the flip model
+// has it goes without: the frame latency object, SetSourceSize, an unscaled
+// frame and a background beyond it.
+func (r *Renderer) swapChainDesc(bw, bh, n int) swapChainDesc1 {
+	desc := swapChainDesc1{Width: uint32(bw), Height: uint32(bh), Format: formatB8G8R8A8Unorm, SampleCount: 1,
+		BufferUsage: 0x20, BufferCount: uint32(n), Scaling: scalingStretch, SwapEffect: swapEffectFlipSequential, Flags: r.swapChainFlags()}
+	if r.bitblt {
+		desc.BufferCount, desc.SwapEffect = 1, swapEffectSequential
+	}
+	return desc
+}
+
 // buffers makes the swap chain n buffers of bw×bh pixels, which shows w×h
-// of them.
+// of them. One that presents by bitblt has one, of the frame's size.
 func (r *Renderer) buffers(w, h, bw, bh, n int) error {
+	if r.bitblt && r.swapChain != 0 {
+		// Presenting by bitblt leaves the buffer bound.
+		r.unbindBuffers()
+	}
 	free(&r.rtv)
 	r.held = false
 	if r.uncapped {
@@ -633,8 +658,7 @@ func (r *Renderer) buffers(w, h, bw, bh, n int) error {
 		n = max(n, uncappedBuffers)
 	}
 	if r.swapChain == 0 {
-		desc := swapChainDesc1{Width: uint32(bw), Height: uint32(bh), Format: formatB8G8R8A8Unorm, SampleCount: 1,
-			BufferUsage: 0x20, BufferCount: uint32(n), Scaling: scalingStretch, SwapEffect: 3 /* flip sequential */, Flags: r.swapChainFlags()}
+		desc := r.swapChainDesc(bw, bh, n)
 		if r.composed {
 			if err := r.composeSwapChain(desc); err != nil {
 				return err
@@ -646,14 +670,18 @@ func (r *Renderer) buffers(w, h, bw, bh, n int) error {
 			// presents, DWM shows the content's background, not black,
 			// nor the last frame stretched.
 			create := func() uintptr {
-				desc.Scaling = scalingNone
-				hr := call(r.factory, factoryCreateSwapChainHwnd, r.device, r.hwnd, uintptr(unsafe.Pointer(&desc)), 0, 0, uintptr(unsafe.Pointer(&r.swapChain)))
-				r.unscaled = !failed(hr)
-				if failed(hr) {
-					desc.Scaling = scalingStretch
-					hr = call(r.factory, factoryCreateSwapChainHwnd, r.device, r.hwnd, uintptr(unsafe.Pointer(&desc)), 0, 0, uintptr(unsafe.Pointer(&r.swapChain)))
+				scaled := func(scaling uint32) uintptr {
+					desc.Scaling = scaling
+					return call(r.factory, factoryCreateSwapChainHwnd, r.device, r.hwnd, uintptr(unsafe.Pointer(&desc)), 0, 0, uintptr(unsafe.Pointer(&r.swapChain)))
 				}
-				return hr
+				r.unscaled = false
+				if !r.bitblt { // which always stretches
+					if hr := scaled(scalingNone); !failed(hr) {
+						r.unscaled = true
+						return hr
+					}
+				}
+				return scaled(scalingStretch)
 			}
 			hr := create()
 			if failed(hr) && r.tearing {
@@ -668,7 +696,9 @@ func (r *Renderer) buffers(w, h, bw, bh, n int) error {
 			const noAltEnter = 2
 			call(r.factory, factoryMakeWindowAssoc, r.hwnd, noAltEnter)
 		}
-		call(r.swapChain, 0, uintptr(unsafe.Pointer(&iidIDXGISwapChain2)), uintptr(unsafe.Pointer(&r.swapChain2)))
+		if !r.bitblt {
+			call(r.swapChain, 0, uintptr(unsafe.Pointer(&iidIDXGISwapChain2)), uintptr(unsafe.Pointer(&r.swapChain2)))
+		}
 		if r.swapChain2 != 0 && desc.Flags&swapChainWaitable != 0 {
 			// One frame waits ahead of the screen, which the frame
 			// latency object tells room for.
@@ -686,7 +716,8 @@ func (r *Renderer) buffers(w, h, bw, bh, n int) error {
 			r.resizeAside(w, h, bw, bh, n)
 			return errAside
 		}
-		if hr := resizeBuffersCall(r.swapChain, uintptr(n), uintptr(bw), uintptr(bh), uintptr(r.swapChainFlags())); failed(hr) {
+		desc := r.swapChainDesc(bw, bh, n)
+		if hr := resizeBuffersCall(r.swapChain, uintptr(desc.BufferCount), uintptr(bw), uintptr(bh), uintptr(desc.Flags)); failed(hr) {
 			return fmt.Errorf("d3d11: cannot resize the swap chain: %#x", uint32(hr))
 		}
 	}
@@ -712,6 +743,13 @@ func (r *Renderer) viewBuffers(w, h, bw, bh int) error {
 	return nil
 }
 
+// DXGI_SWAP_EFFECT: whether a frame presented flips to the screen or DWM,
+// or is copied into the window's redirection bitmap (bitblt).
+const (
+	swapEffectSequential     = 1 // bitblt
+	swapEffectFlipSequential = 3
+)
+
 // DXGI_SCALING: how a window's swap chain shows a frame of another size
 // than the window.
 const (
@@ -726,7 +764,7 @@ const (
 // chain for composition has none. It costs a comparison but when c
 // changes, and reports whether it did.
 func (r *Renderer) setBackground(c scene.Color) bool {
-	if r.composed || r.swapChain == 0 || r.bgSet && c == r.bg {
+	if r.composed || r.bitblt || r.swapChain == 0 || r.bgSet && c == r.bg {
 		return false
 	}
 	r.bg, r.bgSet = c, true
