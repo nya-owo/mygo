@@ -77,6 +77,7 @@ type window struct {
 	noRedirect             bool        // no redirection bitmap, for a material behind the page
 	frameInset             int32       // how wide the borders of one without a caption were on Windows 10, which frameCalcSize gives to the client area (sideBorders); the side edges take half
 	fullScreen             bool
+	fullMarked             bool     // the shell is told it is full screen (fullscreen_edge.go)
 	fullByApp              bool     // the app asked for the full screen; the page's own does not end it
 	pageFull               bool     // the page has an element full screen (webview.go)
 	reframing              bool     // SetFullScreen is changing the frame
@@ -928,6 +929,8 @@ func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
 			badgeApply(w) // drawn at the new DPI
 		}
 		return 0, true
+	case wmDisplayChange:
+		w.refitFullScreen()
 	case wmNCCalcSize:
 		if w.captionless() && wp != 0 && !w.fullScreen {
 			return w.frameCalcSize(wp, lp), true
@@ -1738,10 +1741,10 @@ func (w *window) setFullScreen(v bool, byApp bool) {
 		style := w.saved.style &^ (wsCaption | wsThickFrame)
 		setWindowLong(w.hwnd, gwlStyle, style)
 		w.attachMenu() // no menu bar in full screen
-		m := monitorInfo(w.monitor()).Monitor
-		procSetWindowPos.Call(w.hwnd, 0, uintptr(m.Left), uintptr(m.Top), uintptr(m.Right-m.Left), uintptr(m.Bottom-m.Top), swpNoZOrder|swpFrameChanged)
+		w.placeFullScreen(swpFrameChanged)
 	} else {
 		w.fullScreen = false
+		w.markFullScreen(false)
 		setWindowLong(w.hwnd, gwlStyle, w.saved.style)
 		setWindowLong(w.hwnd, gwlExStyle, w.saved.exStyle)
 		w.attachMenu()
@@ -1976,6 +1979,7 @@ func (w *window) SetVibrancy(material string) {
 	if material == "" && w.captionless() && w.shadow {
 		w.SetHasShadow(true)
 	}
+	w.refitFullScreen()
 	w.withWebView(w.applyWebViewBackground)
 	procInvalidateRect(w.hwnd)
 }
