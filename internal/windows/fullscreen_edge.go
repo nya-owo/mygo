@@ -31,9 +31,10 @@ func (w *window) refitFullScreen() {
 }
 
 // markFullScreen tells the shell that the window is full screen though it
-// does not cover its monitor, or no longer.
+// does not cover its monitor, or no longer. It tells it so again each time:
+// the shell forgets as the window is placed, and a new Explorer never knew.
 func (w *window) markFullScreen(v bool) {
-	if v == w.fullMarked {
+	if !v && !w.fullMarked {
 		return
 	}
 	w.fullMarked = v
