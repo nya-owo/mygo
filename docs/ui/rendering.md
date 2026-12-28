@@ -72,6 +72,34 @@ Frames that follow each other wait for the display's next refresh, and
 present may wait for it too; to see how fast frames could come, set
 `MYGO_UNCAPPED=1` as well ([Frame pacing](#frame-pacing)).
 
+### Performance inside the app
+
+An app can show the same times itself. `Context.WatchFrames` calls a
+function as each frame that laid out or painted something ends, with how
+long its animation, layout, painting and presenting took, until the
+function it returns is called:
+
+```go
+c := ui.Current()
+var slowest time.Duration
+stop := c.WatchFrames(func(f ui.FrameTiming) {
+	slowest = max(slowest, f.Total)
+})
+ui.OnCleanup(stop)
+```
+
+Frames are measured only while something watches, without the counts of
+allocations `MYGO_FRAME_STATS` reads. Gather the times in plain variables
+and write them to signals once a second or so: a signal written in every
+call draws another frame, and the window never idles.
+
+`Context.RefreshRate` returns the display's refresh rate, and
+`Context.GraphicsMemory` what drawing takes: the window's textures of
+pictures (`Images`), those of canvases, blurs and backdrops (`Drawings`),
+and the video memory the system counts for the whole process (`Process`,
+on Windows 10 and later and on macOS). Ask for them now and then, not in
+every frame. What is not known is 0.
+
 ## Headless and video rendering
 
 - `ui.Render(view, width, height, scale)` mounts a view, renders one frame

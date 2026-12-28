@@ -30,6 +30,23 @@ mygo: frame 412 took 17.3 ms: animation 0.2, layout 1.2 (3 measured, 2 arranged,
 
 分配和回收器统计的是整个进程，包括其他 goroutine。读取它们会让程序短暂地全部停下，只有在设置了该变量时测量的帧才会这样做；未设置时，帧不做任何测量。相继的帧会等待显示器的下一次刷新，呈现也可能等待它；要看帧最快能多快到来，同时设置 `MYGO_UNCAPPED=1`（[帧节奏](#帧节奏)）。
 
+### 在应用里查看性能
+
+应用也可以自己显示这些耗时。`Context.WatchFrames` 在每个有布局或绘制的帧结束时调用一个函数，告诉它该帧的动画、布局、绘制和呈现各花了多久，直到调用它返回的函数为止：
+
+```go
+c := ui.Current()
+var slowest time.Duration
+stop := c.WatchFrames(func(f ui.FrameTiming) {
+	slowest = max(slowest, f.Total)
+})
+ui.OnCleanup(stop)
+```
+
+只有在有函数监听时才测量帧，而且不读取 `MYGO_FRAME_STATS` 的那些分配计数。请先把耗时存在普通变量里，大约每秒写一次信号：如果每次调用都写信号，就会再画一帧，窗口永远不会空闲。
+
+`Context.RefreshRate` 返回显示器的刷新率，`Context.GraphicsMemory` 返回绘制占用的内存：窗口的图片纹理（`Images`），画布、模糊和背景的纹理（`Drawings`），以及系统为整个进程统计的显存（`Process`，Windows 10 及更高版本和 macOS）。请隔一段时间查询一次，不要每帧都查。未知的值为 0。
+
 ## 无窗口渲染和视频渲染
 
 - `ui.Render(view, width, height, scale)` 挂载一个视图，在 CPU 上渲染一帧，并返回 `*image.RGBA`。

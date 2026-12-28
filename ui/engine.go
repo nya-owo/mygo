@@ -530,7 +530,8 @@ type engine struct {
 	// hitLift is the element flying with a Match that hit testing looks
 	// in, which it skips elsewhere (lifter).
 	hitLift nodeID
-	// fstats measures frames for MYGO_FRAME_STATS, nil while it is unset.
+	// fstats measures frames for MYGO_FRAME_STATS and WatchFrames, nil
+	// while neither asks.
 	fstats  *frameStats
 	gesture pointerGesture
 	// touch is what fingers do on a touch screen (touch.go): panning and

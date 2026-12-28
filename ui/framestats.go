@@ -55,8 +55,11 @@ const (
 	phases
 )
 
-// frameStats measures a frame for MYGO_FRAME_STATS.
+// frameStats measures a frame for MYGO_FRAME_STATS and Context.WatchFrames.
 type frameStats struct {
+	// logs tells that MYGO_FRAME_STATS is set, watches what WatchFrames calls.
+	logs        bool
+	watches     []*frameWatch
 	threshold   time.Duration
 	start, last time.Time
 	laps        [phases]time.Duration
@@ -80,17 +83,20 @@ type frameStats struct {
 const rateGap = 250 * time.Millisecond
 
 func newFrameStats(threshold time.Duration) *frameStats {
-	return &frameStats{threshold: threshold}
+	return &frameStats{logs: true, threshold: threshold}
 }
 
 // begin starts measuring a frame. The methods of a nil frameStats do
-// nothing, as frames go while MYGO_FRAME_STATS is unset.
+// nothing, as frames go while MYGO_FRAME_STATS is unset and nothing
+// watches.
 func (f *frameStats) begin(e *engine) {
 	if f == nil {
 		return
 	}
-	runtime.ReadMemStats(&f.before)
-	f.layouts, f.counts = e.text.LayoutsMade(), e.stats
+	if f.logs {
+		runtime.ReadMemStats(&f.before)
+		f.layouts, f.counts = e.text.LayoutsMade(), e.stats
+	}
 	f.laps = [phases]time.Duration{}
 	f.start = time.Now()
 	f.last = f.start
@@ -98,7 +104,7 @@ func (f *frameStats) begin(e *engine) {
 
 // lap ends a part of the frame.
 func (f *frameStats) lap(phase int) {
-	if f == nil {
+	if f == nil || f.start.IsZero() { // watched since amid the frame
 		return
 	}
 	now := time.Now()
@@ -106,13 +112,27 @@ func (f *frameStats) lap(phase int) {
 	f.last = now
 }
 
-// end logs the frame if it took longer than the threshold.
+// end tells what watches of the frame, and logs it if it took longer than
+// the threshold.
 func (f *frameStats) end(e *engine) {
-	if f == nil {
+	if f == nil || f.start.IsZero() {
 		return
 	}
 	end := time.Now()
 	total := end.Sub(f.start)
+	if len(f.watches) > 0 {
+		// Once the frame is logged: what they do is not its work.
+		t := FrameTiming{Start: f.start, Animate: f.laps[phaseAnimate], Layout: f.laps[phaseLayout], Paint: f.laps[phasePaint], Present: f.laps[phasePresent], Total: total}
+		watches := f.watches
+		defer e.handle(func() {
+			for _, w := range watches {
+				w.fn(t)
+			}
+		})
+	}
+	if !f.logs {
+		return
+	}
 	c := e.stats
 	bindings := c.Bindings - f.bindings
 	f.bindings = c.Bindings
