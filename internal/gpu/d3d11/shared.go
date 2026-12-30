@@ -270,6 +270,13 @@ func (d *sharedDevice) idled() bool {
 	return d.idle >= d.refs
 }
 
+// allIdle reports whether all renderers of d are idle.
+func (d *sharedDevice) allIdle() bool {
+	devices.Lock()
+	defer devices.Unlock()
+	return d.idle >= d.refs
+}
+
 // busy counts a renderer of d that was idle as drawing again.
 func (d *sharedDevice) busy() {
 	devices.Lock()

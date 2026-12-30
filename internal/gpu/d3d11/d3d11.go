@@ -2417,7 +2417,9 @@ func (r *Renderer) trimIdle(all bool) {
 	r.held = false
 	was := r.idle
 	r.idle = true
-	if !was && r.dev.idled() {
+	if !was && r.dev.idled() || was && r.dev.allIdle() {
+		// Once more where TrimHidden comes after TrimIdle: what it freed
+		// the driver kept otherwise.
 		// Direct3D frees objects once the context lets go of them, which
 		// an idle window would not have it do: ClearState unbinds them,
 		// which each frame binds again, and Flush submits their release.

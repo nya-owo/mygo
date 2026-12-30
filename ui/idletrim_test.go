@@ -2,6 +2,7 @@ package ui
 
 import (
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/surface"
@@ -53,5 +54,40 @@ func TestIdleTrims(t *testing.T) {
 	}
 	if h.idleArmed {
 		t.Error("idle rearmed with no frame since")
+	}
+}
+
+// hiddenGPU gives back more once its window is out of sight for long.
+type hiddenGPU struct {
+	trimmingGPU
+	hidden int
+}
+
+func (g *hiddenGPU) TrimHidden() { g.hidden++ }
+
+// occludedSurface is an idleSurface out of sight.
+type occludedSurface struct{ idleSurface }
+
+func (s *occludedSurface) Occluded() bool { return true }
+
+// TestHiddenTrims checks that a window out of sight has its GPU renderer give
+// back the rest too, hiddenIdle after its last frame and not before.
+func TestHiddenTrims(t *testing.T) {
+	t.Setenv("MYGO_GPU", "")
+	g := &hiddenGPU{}
+	newGPU = func(platform.SurfaceNative) (gpuRenderer, error) { return g, nil }
+	t.Cleanup(func() { newGPU = newGPURenderer })
+	h := &windowHost{conn: &surface.Conn{Surface: &occludedSurface{}, Post: func(func()) {}}, shown: true, gpu: g, gpuAsked: true}
+	h.e = newEngine(h)
+	t.Cleanup(h.detach)
+	h.lastPresent = time.Now().Add(-frameIdle)
+	h.idle()
+	if g.trims != 1 || g.hidden != 0 || !h.idleArmed {
+		t.Fatalf("idle: trimmed %d times, hidden %d, armed again %v", g.trims, g.hidden, h.idleArmed)
+	}
+	h.lastPresent = time.Now().Add(-hiddenIdle)
+	h.idle()
+	if g.trims != 2 || g.hidden != 1 || h.idleArmed {
+		t.Errorf("hidden for long: trimmed %d times, hidden %d, armed again %v", g.trims, g.hidden, h.idleArmed)
 	}
 }

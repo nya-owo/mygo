@@ -6,7 +6,9 @@ import (
 	"image"
 	"runtime"
 	"testing"
+	"time"
 
+	"github.com/egoist/mygo/internal/gpu/gputest"
 	"github.com/egoist/mygo/internal/scene"
 )
 
@@ -47,6 +49,57 @@ func TestMemory(t *testing.T) {
 		t.Errorf("once freed: %d of images, %d of drawings", images, drawings)
 	}
 	runtime.KeepAlive(img)
+}
+
+// Out of sight for long, a window idle already has the driver give back the
+// memory of its images as well, which it keeps for others to come.
+func TestTrimHiddenGivesMemoryBack(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	s := gputest.Scene()
+	r, err := New(hiddenWindow(t, s.Width, s.Height))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	defer r.Release()
+	draw := func() {
+		t.Helper()
+		if err := r.draw(s); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.present(1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	draw()
+	before := r.VideoMemory()
+	if r.dev.warp || before == 0 {
+		t.Skip("Windows tells no video memory here")
+	}
+	const n, side = 160, 300
+	images := make([]*scene.Image, n)
+	for i := range images {
+		images[i] = scene.NewImage(image.NewRGBA(image.Rect(0, 0, side, side)))
+		if r.imageView(images[i]) == 0 {
+			t.Fatal("no texture")
+		}
+	}
+	draw()
+	r.TrimIdle()
+	if kept := r.VideoMemory() - before; kept < n*4*side*side/2 {
+		t.Fatalf("idle, the images take %d bytes", kept)
+	}
+	r.TrimHidden()
+	// The driver takes its time.
+	kept := int64(0)
+	for range 50 {
+		if kept = r.VideoMemory() - before; kept < n*4*side*side/10 {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Errorf("hidden, %d bytes of %d are kept", kept, n*4*side*side)
+	runtime.KeepAlive(images)
 }
 
 func BenchmarkVideoMemory(b *testing.B) {
