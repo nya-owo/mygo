@@ -3,6 +3,7 @@ package ui
 import (
 	"log"
 	"os"
+	"runtime"
 	"time"
 
 	"github.com/egoist/mygo/internal/platform"
@@ -419,6 +420,9 @@ func (h *windowHost) idle() {
 	}
 	if since := time.Since(h.lastPresent); since < frameIdle {
 		h.armIdle(frameIdle - since)
+		return
+	}
+	if h.retryStandardRange(time.Now()) {
 		return
 	}
 	h.e.tidy()
@@ -880,6 +884,34 @@ type wideRenderer interface {
 // sRGB screen draws the nearest sRGB colors, as it would show anyway.
 const wideHold = 2 * time.Second
 
+// motionForWide reports a paint or transition asking for more frames.
+// Queued work unrelated to motion must not keep a wide layer alive.
+func (h *windowHost) motionForWide() bool {
+	e := h.e
+	return e != nil && (len(e.again) > 0 || len(e.moving) > 0 ||
+		e.loops != nil && e.loops.running())
+}
+
+// retryStandardRange gives a resting window one presentation of its last
+// scene if its last wide color has gone. RequestFrame alone may skip a
+// scene with no new drawing. A hidden window can wait until it shows.
+func (h *windowHost) retryStandardRange(now time.Time) bool {
+	if runtime.GOOS != "darwin" || h.detached || !h.wide || h.last == nil ||
+		len(h.last.Wide) > 0 || h.unshown || h.occluded() {
+		return false
+	}
+	if _, ok := h.gpu.(wideRenderer); !ok {
+		return false
+	}
+	if remaining := h.wideUntil.Sub(now); remaining > 0 {
+		h.armIdle(remaining)
+		return true
+	}
+	h.unshown = true
+	h.requestFrame()
+	return true
+}
+
 // useWide has the GPU renderer draw the colors of s outside the sRGB gamut
 // when the window shows them (see wideHold), and reports whether it does.
 // (A function, not a method, which the type descriptors of every app
@@ -889,7 +921,9 @@ func useWide(h *windowHost, s *scene.Scene, now time.Time) bool {
 	if !ok {
 		return false
 	}
-	if len(s.Wide) > 0 {
+	// Model continuous repaint explicitly. Never add unused colors to a scene.
+	continuing := runtime.GOOS == "darwin" && h.wide && now.Before(h.wideUntil) && h.motionForWide()
+	if len(s.Wide) > 0 || continuing {
 		h.wideUntil = now.Add(wideHold)
 	}
 	if on := now.Before(h.wideUntil) && screenWide(h); on != h.wide {
