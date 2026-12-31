@@ -969,6 +969,9 @@ func (v *virtual[T, K]) sync() {
 		}
 		if i, ok := v.find(r.key, r.i, true); ok {
 			r.i = i
+			if r.idx != nil {
+				r.idx.Set(i)
+			}
 		} else {
 			r.i = -1
 		}

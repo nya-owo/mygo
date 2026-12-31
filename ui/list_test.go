@@ -888,6 +888,29 @@ func TestListKeepsTheFocusedRow(t *testing.T) {
 	}
 }
 
+// The row with the focus finds its item before the rows are placed, and
+// was then taken for one that had not moved: what read its index kept the
+// old one.
+func TestListFocusedRowIndexFollowsMove(t *testing.T) {
+	items := NewSignalFunc([]int{0, 1, 2, 3, 4}, nil)
+	tt := NewTester(func() {
+		List(items, self, func(i int, r ListRow) {
+			Button(fmt.Sprint("Open ", i))
+			Text(func() string { return fmt.Sprint(i, " at ", r.Index()) })
+		}).RowHeight(60)
+	}, 300, 400)
+	if err := tt.Focus("Open 4"); err != nil {
+		t.Fatal(err)
+	}
+	items.Set([]int{0, 4, 1, 2, 3})
+	tt.Frame()
+	for i, item := range items.Peek() {
+		if want := fmt.Sprint(item, " at ", i); !slices.Contains(tt.Texts(), want) {
+			t.Errorf("no %q in %q", want, tt.Texts())
+		}
+	}
+}
+
 func TestListShowSwitch(t *testing.T) {
 	// A list inside a Show goes with its branch, and its rows with it.
 	on := NewSignal(true)
