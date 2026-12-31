@@ -179,6 +179,7 @@ type surface struct {
 	// composition and markedSel its selection in it.
 	input      platform.TextInputState
 	blurred    platform.TextInputState
+	unfocused  bool
 	asciiInput bool
 	// asciiSource is the input source the user had before an ASCII field
 	// took the keyboard, which it puts back as it leaves.
@@ -950,17 +951,41 @@ func (s *surface) setASCIIInput(ascii bool) {
 // the first responder changes.
 func (w *window) surfaceKeyChanged(key bool) {
 	s := w.surface
-	if s == nil || send(w.win, "firstResponder") != s.view {
+	if s == nil {
+		return
+	}
+	fr := send(w.win, "firstResponder")
+	if key && (fr == 0 || fr == w.win) {
+		// Restore the surface as first responder when the window becomes key
+		// with no view owning the keyboard (for example after a sheet, panel,
+		// or window state transition reset firstResponder to the window), while
+		// leaving an embedded web view's focus untouched.
+		send(w.win, "makeFirstResponder:", uintptr(s.view))
+		if send(w.win, "firstResponder") == s.view {
+			// becomeFirstResponder already delivered SurfaceFocus.
+			s.setASCIIInput(asciiInput(s.input))
+			if ctx := send(s.view, "inputContext"); ctx != 0 {
+				send(ctx, "activate")
+			}
+		}
+		return
+	}
+	if fr != s.view {
 		return
 	}
 	if key {
+		s.unfocused = false
 		s.blurred = platform.TextInputState{}
 		s.send(platform.SurfaceEvent{Kind: platform.SurfaceFocus})
 		// A field that took the focus before the window had the
 		// keyboard switches now: the content need not tell it again.
 		s.setASCIIInput(asciiInput(s.input))
+		if ctx := send(s.view, "inputContext"); ctx != 0 {
+			send(ctx, "activate")
+		}
 		return
 	}
+	s.unfocused = true
 	prev := s.input
 	s.setASCIIInput(false)
 	s.send(platform.SurfaceEvent{Kind: platform.SurfaceBlur})
@@ -1337,6 +1362,12 @@ func registerSurfaceClass() {
 					s.w.pressedLeft(ev)
 				}
 				send(s.w.win, "makeFirstResponder:", uintptr(self))
+				if s.unfocused && sendBool(s.w.win, "isKeyWindow") && send(s.w.win, "firstResponder") == self {
+					// makeFirstResponder: is a no-op when self is already the
+					// first responder, so re-deliver SurfaceFocus if the surface
+					// was left blurred after a key window transition.
+					s.w.surfaceKeyChanged(true)
+				}
 			}
 			s.mouse(kind, ev, btn)
 			if kind == platform.PointerUp && button == 0 {
@@ -1539,14 +1570,23 @@ func registerSurfaceClass() {
 				send(self, "setNeedsDisplay:", 1)
 			}
 		}),
-		method("becomeFirstResponder", func(self id, _ objc.SEL) bool {
+		method("becomeFirstResponder", func(self id, cmd objc.SEL) bool {
+			if byte(sendSuper(self, "MyGoSurfaceView", cmd)) == 0 {
+				return false
+			}
 			if s := b().surfaceOf(self); s != nil {
+				s.unfocused = false
+				s.blurred = platform.TextInputState{}
 				s.send(platform.SurfaceEvent{Kind: platform.SurfaceFocus})
 			}
 			return true
 		}),
-		method("resignFirstResponder", func(self id, _ objc.SEL) bool {
+		method("resignFirstResponder", func(self id, cmd objc.SEL) bool {
+			if byte(sendSuper(self, "MyGoSurfaceView", cmd)) == 0 {
+				return false
+			}
 			if s := b().surfaceOf(self); s != nil {
+				s.unfocused = true
 				s.blurred = platform.TextInputState{}
 				s.setASCIIInput(false)
 				s.send(platform.SurfaceEvent{Kind: platform.SurfaceBlur})

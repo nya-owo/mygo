@@ -491,10 +491,10 @@ func (w *window) fillWindow(content NSRect, radius int) {
 	}
 
 	w.createContent(content)
+	send(w.win, "setContentView:", uintptr(w.view))
 	if w.surface != nil {
 		send(w.win, "makeFirstResponder:", uintptr(w.surface.view))
 	}
-	send(w.win, "setContentView:", uintptr(w.view))
 	// Before the material: the glass clears the color roundContent moves.
 	w.roundContent(radius)
 	if o.Vibrancy != "" {
