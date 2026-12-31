@@ -74,6 +74,9 @@ func (w *window) applyTaskbar() {
 		return
 	}
 	w.applyProgress(tl)
+	if w.fullMarked {
+		w.markFullScreen(true)
+	}
 	if thumbApply != nil {
 		thumbApply(w)
 	}
