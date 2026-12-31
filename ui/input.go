@@ -1354,6 +1354,11 @@ func (e *engine) key(k KeyEvent) bool {
 		return true
 	}
 	took := false
+	if e.keyFirst != nil {
+		if e.handle(func() { took = e.keyFirst(k) }); took {
+			return true
+		}
+	}
 	e.keyTypes = false
 	e.chain(e.focused, func(a nodeID) bool {
 		if x := e.ext[a]; x != nil && x.onKey != nil {

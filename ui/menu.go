@@ -400,6 +400,73 @@ func (c *Context) SetMenuPresentation(p MenuPresentation) {
 	}
 }
 
+// AppMenu is a context menu for the app to show (SetAppMenus).
+type AppMenu struct {
+	// Owner is the element it opened on, and At where, in the window.
+	Owner Element
+	At    Point
+	// Keys is set when the menu key or Shift+F10 opened it.
+	Keys  bool
+	Items []AppMenuItem
+}
+
+// AppMenuItem is an item of an AppMenu.
+type AppMenuItem struct {
+	Label string
+	// Command names the editing command the item does, for its icon:
+	// "undo", "cut", "copy", "paste", "delete" or "selectAll", "" for an
+	// item of the app's.
+	Command string
+	// Separator is set for a line between items, which has nothing else.
+	Separator bool
+	Disabled  bool
+	// Choose does what the item does.
+	Choose func()
+}
+
+// SetAppMenus has show show the window's menus of ContextMenu, and those
+// of editing commands every text input and selectable text has, in the
+// app's own look. The text is readied as for a system's menu: focused,
+// with the caret where the press was unless that is in the selection. An
+// item acts on the text's selection as it is once chosen, so that a
+// menu whose rows take the focus from the text (without KeepFocus) hides
+// the selection but does not lose it. Where show returns false, and for
+// a menu with a submenu, the menu shows as SetMenuPresentation has it.
+// PopoverMenu and the menus of buttons do not come to show. nil takes
+// the function away.
+func (c *Context) SetAppMenus(show func(AppMenu) bool) { c.e.appMenus = show }
+
+// OnKeyFirst has fn hear each key pressed in the window before the element
+// with the focus does, and take it by returning true: for a menu of the
+// app's own (SetAppMenus), whose text keeps the focus, and with it the
+// arrows and Escape, while it shows. nil takes the function away. fn also
+// comes before the shortcuts of the window.
+func (c *Context) OnKeyFirst(fn func(KeyEvent) bool) { c.e.keyFirst = fn }
+
+// appMenu has the app show m, and reports whether it did.
+func (t *menuTrigger) appMenu(m *Menu, p Point, keys bool) bool {
+	e := t.el.c.e
+	if e.appMenus == nil || t.drawn || t.button {
+		return false
+	}
+	am := AppMenu{Owner: t.el, At: p, Keys: keys}
+	for _, it := range m.items {
+		if it.sub != nil {
+			return false
+		}
+		am.Items = append(am.Items, AppMenuItem{
+			Label: it.label, Command: it.command, Separator: it.kind == platform.MenuItemSeparator, Disabled: it.disabled,
+			Choose: func() {
+				if it.onClick != nil && !it.disabled {
+					it.onClick()
+				}
+			},
+		})
+	}
+	defer t.el.c.enter()()
+	return e.appMenus(am)
+}
+
 // PopoverMenuOpen reports whether an element's menu shows drawn in the
 // window: a PopoverMenu, a PopoverMenuButton's, or a ContextMenu's or
 // Menu's while the window draws its menus, whichever element it is of.
@@ -720,11 +787,22 @@ func (t *menuTrigger) show(p Point, keys bool) {
 		}
 	}
 	drawn := t.drawn || e.drawnMenus
-	if drawn && !t.drawn && inspectorBuilt {
+	inspector := false
+	if !t.drawn && inspectorBuilt {
 		if i := e.layerIndex(id); i >= 0 && e.layers[i].flags&layerWindow != 0 {
 			// The inspector's fields keep the system's menus.
-			drawn = false
+			drawn, inspector = false, true
 		}
+	}
+	if !inspector && t.appMenu(m, p, keys) {
+		if e.tips != nil {
+			e.tips.opened(id)
+		}
+		follow.Dispose()
+		if t.open.Peek() {
+			t.open.Set(false)
+		}
+		return
 	}
 	if !drawn {
 		if e.tips != nil {
@@ -882,8 +960,8 @@ type drawnMenu struct {
 	subOf       int
 	// subAt is the item whose submenu shows, -1 for none, which its row
 	// reads expanded by; name is a submenu's, its item's label.
-	subAt   *Signal[int]
-	name    string
+	subAt *Signal[int]
+	name  string
 	// trigger is the menu button a root menu opened from, which names
 	// it when it has no name of its own, as ARIA's menu button pattern.
 	trigger nodeID

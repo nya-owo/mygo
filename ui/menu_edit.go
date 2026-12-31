@@ -26,7 +26,8 @@ func (m *Menu) EditItems() {
 			m.Separator()
 			continue
 		}
-		m.Item(editLabel(name)).Disabled(!cm.Command(name, false)).OnClick(func() { cm.Command(name, true) })
+		it := m.Item(editLabel(name)).Disabled(!cm.Command(name, false)).OnClick(func() { cm.Command(name, true) })
+		it.command = name
 	}
 }
 

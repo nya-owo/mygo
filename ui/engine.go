@@ -376,6 +376,11 @@ type engine struct {
 	// drawnMenus draws the menus of ContextMenu and Element.Menu in the
 	// window (SetMenuPresentation).
 	drawnMenus bool
+	// appMenus shows the context menus in the app's own look, where set
+	// (SetAppMenus).
+	appMenus func(AppMenu) bool
+	// keyFirst hears the keys before the focus does (OnKeyFirst).
+	keyFirst func(KeyEvent) bool
 	// menuOpen is the *menuTrigger whose drawn menu shows: a window shows
 	// one at a time. An any, so that apps without menus do not link the
 	// trigger's type through the engine's.
