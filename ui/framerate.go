@@ -88,6 +88,7 @@ func (p *Painter) AnimationFrameRate(fps float32) {
 	}
 	pc.due[id] = gen
 	e.schedule(d, func() {
+		e.handled-- // a frame's doing, not the app's: as in RepaintWithin
 		delete(pc.due, id)
 		if e.alive(id, gen) {
 			pc.timing = true

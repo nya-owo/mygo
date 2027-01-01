@@ -106,3 +106,27 @@ func TestOnHandledMoves(t *testing.T) {
 		t.Errorf("%d drags heard, told %d times, want 20 and once", drags, told-was)
 	}
 }
+
+// A drawing that paints at a rate of its own is a frame's doing too: the
+// timer that has it painted again ran OnHandled as often as it was painted,
+// and a view reading all it shows again there did so 60 times a second.
+func TestOnHandledAnimationFrameRate(t *testing.T) {
+	var told, painted int
+	tt := NewTester(func() {
+		Current().OnHandled(func() { told++ })
+		Box().Style(style.Width(40), style.Height(40)).Draw(func(p *Painter, _ Rect) {
+			painted++
+			p.AnimationFrameRate(30)
+		})
+	}, 300, 200)
+	was, drew := told, painted
+	for range 30 {
+		tt.Advance(time.Second / 30)
+	}
+	if painted < drew+20 {
+		t.Fatalf("painted %d times in a second, want about 30", painted-drew)
+	}
+	if told != was {
+		t.Errorf("told %d times for a drawing painted again, want none", told-was)
+	}
+}
